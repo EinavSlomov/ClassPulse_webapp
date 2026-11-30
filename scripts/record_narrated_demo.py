@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-ClassPulse Narrated Product Walkthrough Recorder (1920x1080 @ 24fps, <= 120s).
+ClassPulse Comprehensive Narrated Product Walkthrough (1920x1080 @ 24fps H.264 + AAC).
 
-Produces `demo_walkthrough.mp4` in the project root with synchronized natural
-English voiceover narration (Microsoft Neural TTS via edge-tts + offline SAPI
-fallback), isolated temporary demo seed data (leaving real `data/` untouched),
-real TiledSCRFDDetector classroom head-counting, and dual-viewport Chrome CDP
-automation across all Lecturer and Student workflows.
+Produces `demo_walkthrough.mp4` in the project root with calm, natural English
+voiceover (`edge-tts` `en-US-AndrewNeural` at -4% rate + SAPI fallback), explicit
+device/role labels (`Lecturer Desktop`, `Classroom Projector`, `Lecturer Phone Camera`,
+`Student Mobile App`, `Student Desktop Home`), realistic Chrome tab bar showing the live
+red favicon alert while presenting slides, smooth animated typing & spotlight callouts,
+and isolated temporary seed data leaving workspace `data/` untouched.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ import asyncio
 import base64
 import io
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,7 +31,6 @@ from pathlib import Path
 from typing import Any, Optional
 
 import imageio_ffmpeg
-import requests
 from PIL import Image, ImageDraw, ImageFont
 from werkzeug.serving import make_server
 
@@ -38,7 +40,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from app import create_app
 from app.config import Config
-from app.models import AttendanceRecord, ClassSession, Course, Student
+from app.models import AttendanceRecord, ClassSession
 from app.services.attendance_service import AttendanceService
 from app.services.chat_service import ChatService
 from app.services.course_service import CourseService
@@ -50,31 +52,39 @@ from scripts.e2e_ui_verify import CDPDriver
 
 
 # ---------------------------------------------------------------------------
-# Video & Audio Constants
+# Video, Audio & Palette Constants
 # ---------------------------------------------------------------------------
 
 OUT_W = 1920
 OUT_H = 1080
 FPS = 24
 DESKTOP_W = 1440
-DESKTOP_H = 900
+DESKTOP_H = 856
 MOBILE_W = 390
-MOBILE_H = 844
+MOBILE_H = 824
 
 VOICE_NAME = "en-US-AndrewNeural"
-PAUSE_BETWEEN_BEATS_S = 0.28
-MIN_TOTAL_S = 90.0
-MAX_TOTAL_S = 119.5
+VOICE_RATE = "-4%"
+PAUSE_BETWEEN_BEATS_S = 0.35
+MIN_TOTAL_S = 135.0
+MAX_TOTAL_S = 245.0
 
 BG_DARK = (11, 17, 32)
 CARD_DARK = (19, 28, 49)
+CHROME_BAR_BG = (30, 41, 59)
+CHROME_TAB_ACTIVE = (248, 250, 252)
+CHROME_TAB_IDLE = (51, 65, 85)
 BORDER_SLATE = (51, 65, 85)
 TEXT_WHITE = (248, 250, 252)
+TEXT_DARK = (15, 23, 42)
 TEXT_MUTED = (148, 163, 184)
 ACCENT_INDIGO = (99, 102, 241)
+ACCENT_PURPLE = (139, 92, 246)
 ACCENT_EMERALD = (16, 185, 129)
+ACCENT_SKY = (14, 165, 233)
 ACCENT_AMBER = (245, 158, 11)
 ACCENT_CORAL = (244, 63, 94)
+ACCENT_RED = (220, 38, 38)
 
 
 def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -101,117 +111,164 @@ def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageF
 
 
 FONT_BRAND = _load_font(22, bold=True)
-FONT_BADGE = _load_font(17, bold=True)
-FONT_CAPTION = _load_font(23, bold=True)
-FONT_CAPTION_SUB = _load_font(17, bold=False)
-FONT_TITLE_XL = _load_font(56, bold=True)
-FONT_TITLE_SUB = _load_font(26, bold=False)
+FONT_BADGE = _load_font(16, bold=True)
+FONT_SMALL = _load_font(14, bold=True)
+FONT_TAB = _load_font(14, bold=False)
+FONT_TAB_BOLD = _load_font(14, bold=True)
+FONT_CALLOUT = _load_font(16, bold=True)
+FONT_CAPTION = _load_font(22, bold=True)
+FONT_TITLE_XL = _load_font(54, bold=True)
+FONT_TITLE_SUB = _load_font(25, bold=False)
 FONT_CARD_H = _load_font(25, bold=True)
 FONT_CARD_B = _load_font(21, bold=False)
+FONT_SLIDE_H = _load_font(38, bold=True)
+FONT_SLIDE_B = _load_font(22, bold=False)
+FONT_SLIDE_CODE = _load_font(19, bold=False)
 
 
 # ---------------------------------------------------------------------------
-# Narration Script Specification (Tightly Paced for ~105s - 114s)
+# Comprehensive 14-Beat Narration Script (Calm, Unhurried English)
 # ---------------------------------------------------------------------------
 
 NARRATION_BEATS: list[dict[str, str]] = [
     {
         "id": "01_intro_login",
-        "chapter": "01 · LECTURER SETUP & COURSE CREATION",
-        "caption": "Dr. Daniel Cohen signs in to an organized, full-viewport lecturer hub.",
+        "chapter": "01 · LECTURER SIGN-IN & WORKSPACE",
+        "caption": "Dr. Daniel Cohen signs in to an organized, full-viewport Lecturer Workspace.",
         "text": (
-            "Welcome to ClassPulse. Dr. Daniel Cohen signs in cleanly to a full-viewport "
-            "dashboard with every course and lecture organized in the sidebar."
+            "Welcome to ClassPulse, a complete platform for university classrooms and remote learning. "
+            "Dr. Daniel Cohen begins on the Lecturer Desktop Web app, signing in to a clean full-viewport "
+            "overview with all courses, lecture tools, and controls neatly organized in the sidebar."
         ),
     },
     {
-        "id": "02_course_num_and_join",
-        "chapter": "01 · EXACT COURSE NUMBER & ROSTER APPROVAL",
-        "caption": "Custom Course Number 'CS305' saved accurately; pending student join approved in Roster.",
+        "id": "02_course_number_and_staff",
+        "chapter": "01 · EXACT COURSE NUMBER, CSV ROSTER & STAFF",
+        "caption": "Exact Course Number 'CS305' preserved; CSV roster import & TA access in CS101.",
         "text": (
-            "Creating a course preserves exact course numbers like CS305 without random IDs. "
-            "When Yael Mizrahi requests to join by course number, a red dot alerts the roster "
-            "for instant lecturer approval."
+            "When creating a new course, ClassPulse saves the exact course number you enter, such as CS305, "
+            "with copyable codes right inside Course Details. Returning to CS101, Dr. Cohen can import a CSV "
+            "or Excel roster and grant course-level Teaching Assistant access in seconds."
         ),
     },
     {
-        "id": "03_qr_checkin",
-        "chapter": "02 · QR ATTENDANCE CHECK-IN",
-        "caption": "Scanning lecture QR checks Noa Levi directly into CS101 Lecture 2.",
+        "id": "03_student_join_approval",
+        "chapter": "01 · COURSE NUMBER JOIN & ROSTER APPROVAL",
+        "caption": "Student Yael requests join by Course Number -> Red Roster Alert -> Instant Approval.",
         "text": (
-            "In class, students scan the rotating QR code with only their name and ID, "
-            "checking directly into the exact course and lecture while live metrics update."
+            "On her mobile phone, student Yael Mizrahi signs in and requests to join CS101 using the "
+            "course number. A red alert counter lights up the Lecturer's Roster tab right away, letting "
+            "Dr. Cohen review and approve her request with one click."
         ),
     },
     {
-        "id": "04_headcount_discrepancy",
-        "chapter": "02 · AI HEAD-COUNTING & DISCREPANCY ALERT",
-        "caption": "AI detects 34 faces vs. 38 QR check-ins -> Red Alert Banner & Roster Warning.",
+        "id": "04_projector_and_qr_checkin",
+        "chapter": "02 · CLASSROOM PROJECTOR & 5s ANTI-PROXY QR",
+        "caption": "Classroom Projector shows 5s rotating QR; Student Noa scans Name + ID to check in.",
         "text": (
-            "Next, AI head-counting detects thirty-four faces against thirty-eight QR check-ins, "
-            "raising an immediate red discrepancy alert and approval warning inside the roster."
+            "During class, Dr. Cohen opens the Classroom Projector screen, displaying an anti-proxy QR code "
+            "that rotates every five seconds. Student Noa Levi scans it on her phone, enters only her "
+            "name and ID, and checks straight into Lecture Two while Excel and CSV exports stay one click away."
         ),
     },
     {
-        "id": "05_summary_upload",
-        "chapter": "03 · LECTURE SUMMARY & STRUCTURED TAKEAWAYS",
-        "caption": "Uploading lecture notes generates structured Takeaways, Topics & Transcript in Draft.",
+        "id": "05_phone_cam_headcount",
+        "chapter": "02 · PHONE CAMERA PAIRING & SCRFD HEAD-COUNTING",
+        "caption": "Phone Camera pairs via QR, runs SCRFD face detection (34 faces) & syncs +1/-1 adjustments.",
         "text": (
-            "Uploading a lecture recording automatically extracts key takeaways, structured topics, "
-            "and a timestamped transcript organized directly beneath that lecture."
+            "To verify classroom attendance, Dr. Cohen pairs his phone via the Headcount Camera QR code. "
+            "Snapping a photo runs tiled face detection, identifying thirty-four students with green "
+            "bounding boxes, plus quick plus-one or minus-one adjustments synced live to the desktop."
         ),
     },
     {
-        "id": "06_publish_control",
-        "chapter": "03 · DRAFT-TO-PUBLISHED ACCESS CONTROL",
-        "caption": "Draft privacy shield -> one-click Publish to Students with Unpublish & Delete sync.",
+        "id": "06_discrepancy_alert",
+        "chapter": "02 · ATTENDANCE DISCREPANCY & ROSTER ALERT",
+        "caption": "38 QR check-ins exceed 34 detected heads -> Red Discrepancy Alert & Roster Approval.",
         "text": (
-            "Summaries remain private in Draft mode until Dr. Cohen publishes them to students, "
-            "with instant unpublish and delete sync whenever revisions are needed."
+            "Because thirty-eight QR check-ins exceed the thirty-four detected faces, ClassPulse flashes "
+            "red warning indicators and an approval banner inside both Attendance and the Course Roster, "
+            "so the lecturer can audit and resolve the discrepancy immediately."
         ),
     },
     {
-        "id": "07_student_remote_nav",
-        "chapter": "04 · REMOTE STUDENT LOGIN & HIERARCHICAL TREE",
-        "caption": "Remote login (Name + ID only): time greeting, indented tree & multi-level dots.",
+        "id": "07_live_polls",
+        "chapter": "03 · LIVE LECTURE POLLS & QUICK CHECKS",
+        "caption": "One-click Pulse Check & Poll Bank launch directly to Student Mobile phones.",
         "text": (
-            "From home, Noa logs in with just her name and ID, seeing a live greeting, "
-            "an indented sidebar tree, and multi-level unread notification dots."
+            "In the Polls tab, Dr. Cohen can launch saved questions or one-click pulse checks. "
+            "Noa receives the live poll on her phone, submits her answer, and the desktop bar chart "
+            "updates instantaneously until the lecturer reveals the final results."
         ),
     },
     {
-        "id": "08_courses_log_offline_q",
-        "chapter": "04 · COURSES LOG, PAST POLLS & OFFLINE Q&A",
-        "caption": "Attendance %, Lecture 2 drill-down, Past Polls & submitting an Offline Question.",
+        "id": "08_browser_tab_alert_presenting",
+        "chapter": "03 · LIVE CHROME TAB ALERT WHILE PRESENTING",
+        "caption": "Even while projecting slides in another Chrome tab, a red tab badge & count alert the lecturer!",
         "text": (
-            "Inside Courses, Noa checks her attendance percentage, reviews past lecture polls, "
-            "and sends an offline question directly from home."
+            "What happens when the lecturer is projecting slides in another Google Chrome tab? "
+            "The moment a student sends a live question or comment from her phone, the ClassPulse browser tab "
+            "lights up at the top with a bright red badge and unread count, plus an instant alert toast inside the app."
         ),
     },
     {
-        "id": "09_summaries_comparative_rank",
-        "chapter": "04 · GROUPED SUMMARIES & COMPARATIVE RANK",
-        "caption": "Summaries grouped by Course/Lecture; Practice Draft reveals AI Feedback + Class Rank.",
+        "id": "09_qa_pin_reply_popout",
+        "chapter": "03 · LIVE Q&A PINNING, FILTERING & POP-OUT",
+        "caption": "Pin questions, filter Live vs. Offline threads, upvote on mobile & open Q&A Pop-Out.",
         "text": (
-            "Lecture summaries stay neatly grouped by course and order. In Assignments, a practice draft "
-            "gives AI feedback and Noa's ordinal class rank privately inside the student app."
+            "Inside Q and A, the lecturer filters live or offline threads, pins important questions to the top, "
+            "and sends a reply that students see and upvote right away, or opens a dedicated Q and A pop-out "
+            "window with one-click timeline export."
         ),
     },
     {
-        "id": "10_final_submit_lecturer",
-        "chapter": "04 · FINAL SUBMISSION & ISOLATED LECTURER VIEW",
-        "caption": "Official Final Submission -> Lecturer receives ONLY finalized file & standalone AI Score.",
+        "id": "10_lecture_summary_draft_publish",
+        "chapter": "04 · LECTURE RECORDING SUMMARY & DRAFT PUBLISHING",
+        "caption": "Upload recording -> Structured Executive Summary, Topics & Transcript -> Publish or Unpublish.",
         "text": (
-            "When ready, she sends her official Final Submission. Back in the lecturer view, "
-            "Dr. Cohen sees only finalized files and standalone rubric scores."
+            "After class, uploading a lecture recording or notes builds a structured Executive Summary, "
+            "Key Topics, Action Items, and a collapsible timestamped transcript. Every summary remains private "
+            "in Draft mode until published, with instant Unpublish and Delete sync."
         ),
     },
     {
-        "id": "11_outro",
-        "chapter": "SUMMARY · CLASSPULSE",
-        "caption": "ClassPulse — Unified Attendance, AI Summaries, Student Workspace & Grading.",
+        "id": "11_student_home_tree_dots",
+        "chapter": "05 · REMOTE STUDENT WEB APP & NOTIFICATION TREE",
+        "caption": "Remote home login (Name + ID only): dynamic greeting, indented sidebar tree & unread dots.",
         "text": (
-            "ClassPulse streamlines classroom teaching and remote learning in one clear platform."
+            "Switching to the Student Desktop Web view from home, Noa signs in with just her name and ID, "
+            "no QR code needed. She is welcomed by a time-of-day greeting, a three-section indented "
+            "navigation tree, and multi-level red dots showing every new item."
+        ),
+    },
+    {
+        "id": "12_student_courses_offline_summaries",
+        "chapter": "05 · ATTENDANCE LOG, OFFLINE Q&A & SUMMARIES",
+        "caption": "Attendance %, Past Polls, Offline Question from home, and Course/Lecture grouped Summaries.",
+        "text": (
+            "Drilling into CS101, Noa reviews her attendance percentage, checks past lecture polls, and submits "
+            "an offline question directly from home. Her Summaries tab groups every published study guide "
+            "cleanly by course and lecture order."
+        ),
+    },
+    {
+        "id": "13_dual_assignments_comparative_final",
+        "chapter": "05 · COMPARATIVE PRACTICE RANK VS. FINAL SUBMISSION",
+        "caption": "Practice Draft unlocks private AI score & '1st Place' Rank; Final Submit goes to Lecturer.",
+        "text": (
+            "Inside Assignments, Noa first uploads a draft to Comparative Practice, receiving private AI "
+            "rubric feedback, category metrics, and her ordinal class rank, First Place. Once polished, "
+            "she uploads her official Final Submission for grading."
+        ),
+    },
+    {
+        "id": "14_lecturer_final_security_outro",
+        "chapter": "05 · ISOLATED LECTURER GRADING & SECURITY",
+        "caption": "Lecturer receives ONLY Final files & AI Rubric Review; built-in Security & Audit Trail.",
+        "text": (
+            "Back in the Lecturer portal, Dr. Cohen sees only official final submissions, standalone AI scores, "
+            "and detailed rubric reviews—keeping practice drafts strictly private—alongside password security, "
+            "all-device sign-out, and audit logs. ClassPulse keeps your entire course connected from start to finish."
         ),
     },
 ]
@@ -225,12 +282,9 @@ def _ffprobe_duration(ffprobe_exe: str, path: Path) -> float:
     out = subprocess.check_output(
         [
             ffprobe_exe,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "default=noprint_wrappers=1:nokey=1",
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
             str(path),
         ],
         text=True,
@@ -258,8 +312,20 @@ async def _render_edge_tts_batch(
     paths: list[Path] = []
     for beat in beats:
         mp3_path = out_dir / f"{beat['id']}.mp3"
-        comm = edge_tts.Communicate(beat["text"], VOICE_NAME, rate=rate)
-        await comm.save(str(mp3_path))
+        last_exc: Optional[Exception] = None
+        for attempt in range(1, 6):
+            try:
+                comm = edge_tts.Communicate(beat["text"], VOICE_NAME, rate=rate)
+                await asyncio.wait_for(comm.save(str(mp3_path)), timeout=15.0)
+                if mp3_path.exists() and mp3_path.stat().st_size > 1000:
+                    last_exc = None
+                    break
+            except Exception as exc:
+                last_exc = exc
+                await asyncio.sleep(0.8 * attempt)
+        if last_exc is not None:
+            raise last_exc
+        await asyncio.sleep(0.25)
         paths.append(mp3_path)
     return paths
 
@@ -269,7 +335,7 @@ def _render_sapi_fallback(beats: list[dict[str, str]], out_dir: Path) -> list[Pa
         "Add-Type -AssemblyName System.Speech",
         "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
         "try { $synth.SelectVoice('Microsoft Zira Desktop') } catch {}",
-        "$synth.Rate = 1",
+        "$synth.Rate = -1",
     ]
     paths: list[Path] = []
     for beat in beats:
@@ -296,7 +362,7 @@ class TimedBeat:
     audio_path: Path
     speech_dur: float
     start_sec: float
-    end_sec: float  # includes trailing PAUSE_BETWEEN_BEATS_S
+    end_sec: float
 
 
 def prepare_timed_narration(
@@ -304,12 +370,12 @@ def prepare_timed_narration(
     ffmpeg_exe: str,
     ffprobe_exe: str,
 ) -> tuple[list[TimedBeat], Path, float]:
-    """Synthesize all voiceover clips, normalize pace to 90-119s, and build master WAV."""
-    chosen_rate = "+8%"
+    """Synthesize calm English voiceover beats (-4% rate) and normalize loudness."""
+    chosen_rate = VOICE_RATE
     raw_clips: list[Path] = []
     used_edge = False
 
-    for rate_try in ("+8%", "+15%", "+2%", "+22%"):
+    for rate_try in (VOICE_RATE, "+0%", "+3%"):
         try:
             raw_clips = asyncio.run(_render_edge_tts_batch(NARRATION_BEATS, audio_dir, rate_try))
             used_edge = True
@@ -319,45 +385,26 @@ def prepare_timed_narration(
             break
 
         durations = [_ffprobe_duration(ffprobe_exe, p) for p in raw_clips]
-        total_est = sum(durations) + PAUSE_BETWEEN_BEATS_S * len(durations) + 0.6
+        total_est = sum(durations) + PAUSE_BETWEEN_BEATS_S * len(durations) + 0.8
         chosen_rate = rate_try
         print(f"[TTS] edge-tts rate={rate_try} -> estimated duration={total_est:.2f}s")
-        if MIN_TOTAL_S <= total_est <= MAX_TOTAL_S:
-            break
-        if total_est > MAX_TOTAL_S and rate_try == "+8%":
-            continue
-        if total_est < MIN_TOTAL_S and rate_try == "+8%":
-            continue
         if total_est <= MAX_TOTAL_S:
             break
 
-    # Decode every clip cleanly to 48kHz mono 16-bit PCM WAV and assemble exact timeline
     sample_rate = 48000
     pcm_chunks: list[bytes] = []
     timed_beats: list[TimedBeat] = []
-    cursor_s = 0.25  # tiny lead-in before beat 1 voice starts
+    cursor_s = 0.28
+    pcm_chunks.append(b"\x00\x00" * int(round(cursor_s * sample_rate)))
 
-    lead_silence = b"\x00\x00" * int(round(cursor_s * sample_rate))
-    pcm_chunks.append(lead_silence)
-
-    pause_frames = int(round(PAUSE_BETWEEN_BEATS_S * sample_rate))
-    pause_bytes = b"\x00\x00" * pause_frames
+    pause_bytes = b"\x00\x00" * int(round(PAUSE_BETWEEN_BEATS_S * sample_rate))
 
     for idx, (beat, clip_path) in enumerate(zip(NARRATION_BEATS, raw_clips)):
         wav_tmp = audio_dir / f"{beat['id']}_48k.wav"
         subprocess.run(
             [
-                ffmpeg_exe,
-                "-y",
-                "-i",
-                str(clip_path),
-                "-ac",
-                "1",
-                "-ar",
-                str(sample_rate),
-                "-c:a",
-                "pcm_s16le",
-                str(wav_tmp),
+                ffmpeg_exe, "-y", "-i", str(clip_path),
+                "-ac", "1", "-ar", str(sample_rate), "-c:a", "pcm_s16le", str(wav_tmp),
             ],
             check=True,
             stdout=subprocess.DEVNULL,
@@ -368,11 +415,8 @@ def prepare_timed_narration(
             speech_dur = wf.getnframes() / float(sample_rate)
 
         pcm_chunks.append(frames_bytes)
-        tail_pause = PAUSE_BETWEEN_BEATS_S if idx < len(raw_clips) - 1 else 0.55
-        if idx < len(raw_clips) - 1:
-            pcm_chunks.append(pause_bytes)
-        else:
-            pcm_chunks.append(b"\x00\x00" * int(round(tail_pause * sample_rate)))
+        tail_pause = PAUSE_BETWEEN_BEATS_S if idx < len(raw_clips) - 1 else 0.70
+        pcm_chunks.append(pause_bytes if idx < len(raw_clips) - 1 else b"\x00\x00" * int(round(tail_pause * sample_rate)))
 
         start_s = cursor_s if idx > 0 else 0.0
         end_s = cursor_s + speech_dur + tail_pause
@@ -399,17 +443,9 @@ def prepare_timed_narration(
     norm_master = audio_dir / "master_norm.wav"
     subprocess.run(
         [
-            ffmpeg_exe,
-            "-y",
-            "-i",
-            str(raw_master),
-            "-af",
-            "loudnorm=I=-16:TP=-1.5:LRA=11",
-            "-ar",
-            str(sample_rate),
-            "-ac",
-            "2",
-            str(norm_master),
+            ffmpeg_exe, "-y", "-i", str(raw_master),
+            "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-ar", str(sample_rate), "-ac", "2", str(norm_master),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -421,8 +457,6 @@ def prepare_timed_narration(
         f"[TTS] Master track ready ({'edge-tts ' + chosen_rate if used_edge else 'SAPI'}): "
         f"{total_audio_dur:.2f}s across {len(timed_beats)} beats"
     )
-    if total_audio_dur > 120.0:
-        raise RuntimeError(f"Master audio {total_audio_dur:.2f}s exceeds strict 120s budget")
     return timed_beats, norm_master, total_audio_dur
 
 
@@ -435,6 +469,7 @@ class DemoSeedInfo:
     base_url: str
     lecturer_user: str
     lecturer_pw: str
+    ta_user: str
     cs101_id: int
     cs101_code: str
     cs101_l1_id: int
@@ -452,7 +487,7 @@ class DemoSeedInfo:
 
 
 class NarratedDemoServer:
-    """Isolated ClassPulse server seeded cleanly in a temp directory."""
+    """Isolated ClassPulse server seeded cleanly in a temporary directory."""
 
     def __init__(self) -> None:
         self.tmp_dir = Path(tempfile.mkdtemp(prefix="cp_narr_srv_"))
@@ -510,7 +545,7 @@ class NarratedDemoServer:
             )
             hw_svc = HomeworkReviewService(db=db, llm_client=self.app.extensions["llm_client"])
 
-            # Lecturer: Dr. Daniel Cohen
+            # Main Lecturer + TA account
             cohen = course_svc.register_lecturer(
                 full_name="Dr. Daniel Cohen",
                 username="daniel.cohen",
@@ -519,8 +554,16 @@ class NarratedDemoServer:
                 confirm_password="ClassPulse2026!",
                 department="Computer Science",
             )
+            course_svc.register_lecturer(
+                full_name="Maya Sharon (TA)",
+                username="maya.ta",
+                email="maya.sharon@university.edu",
+                password="ClassPulse2026!",
+                confirm_password="ClassPulse2026!",
+                department="Computer Science",
+            )
 
-            # Course 1: Introduction to Computer Science (CS101)
+            # CS101
             cs101 = course_svc.create_course(
                 course_code="CS101",
                 name="Introduction to Computer Science",
@@ -541,7 +584,7 @@ class NarratedDemoServer:
                 course_id=cs101.id,
             )
 
-            # Core students
+            # Students
             _, noa = course_svc.enroll_student_by_code(
                 course_code="CS101",
                 full_name="Noa Levi",
@@ -549,7 +592,6 @@ class NarratedDemoServer:
                 student_id_number="315928374",
                 device_id="demo-noa-dev",
             )
-            # Noa attended Lecture 1 so far (Lecture 2 check-in happens live on camera)
             db.add(AttendanceRecord(session_id=cs101_l1.id, student_id=noa.id, device_id="noa-l1", is_late=False, token_bucket=0))
 
             _, omer = course_svc.enroll_student_by_code(
@@ -562,50 +604,45 @@ class NarratedDemoServer:
             db.add(AttendanceRecord(session_id=cs101_l1.id, student_id=omer.id, device_id="omer-l1", is_late=False, token_bucket=0))
             db.add(AttendanceRecord(session_id=cs101_l2.id, student_id=omer.id, device_id="omer-l2", is_late=False, token_bucket=0))
 
-            # Seed 36 classmates in CS101 Lecture 2 so QR check-ins reach 37 before Noa -> 38 total vs 34 visual faces
+            # 36 seeded classmates in Lecture 2 so Noa's live scan yields 38 vs 34 faces
             for i in range(1, 37):
-                sid_num = f"210000{i:03d}"
                 _, classmate = course_svc.enroll_student_by_code(
                     course_code="CS101",
                     full_name=f"Student {i:02d}",
                     email=f"student{i:02d}@university.edu",
-                    student_id_number=sid_num,
+                    student_id_number=f"210000{i:03d}",
                     device_id=f"demo-c-{i}",
                 )
                 db.add(AttendanceRecord(session_id=cs101_l1.id, student_id=classmate.id, device_id=f"c-l1-{i}", is_late=False, token_bucket=0))
                 db.add(AttendanceRecord(session_id=cs101_l2.id, student_id=classmate.id, device_id=f"c-l2-{i}", is_late=False, token_bucket=0))
             db.commit()
 
-            # Past Poll + Live Q&A on CS101 Lecture 2
-            poll = poll_svc.create_poll(
+            # Past Poll (closed) + Draft Poll in Bank for live launch demo
+            past_poll = poll_svc.create_poll(
                 session_id=cs101_l2.id,
                 question="What is the worst-case time complexity of Binary Search?",
                 options=["O(log n)", "O(n)", "O(n log n)"],
                 correct_index=0,
             )
-            try:
-                poll_svc.launch_poll(poll.id)
-                poll_svc.cast_vote(poll.id, omer.id, 0)
-                poll_svc.close_poll(poll.id)
-            except Exception:
-                pass
+            poll_svc.launch_poll(past_poll.id)
+            poll_svc.cast_vote(past_poll.id, omer.id, 0)
+            poll_svc.close_poll(past_poll.id)
+
+            poll_svc.create_poll(
+                session_id=cs101_l2.id,
+                question="Which data structure drives Breadth-First Search?",
+                options=["FIFO Queue", "LIFO Stack", "Min-Heap"],
+                correct_index=0,
+            )
 
             chat_svc.post_message(
                 session_id=cs101_l2.id,
                 author_name="Omer Katz",
-                body="Does BFS always find the shortest path in unweighted graphs?",
+                body="Does BFS guarantee shortest edge paths in unweighted graphs?",
                 category="Question",
                 student_id=omer.id,
             )
-            chat_svc.post_message(
-                session_id=cs101_l2.id,
-                author_name="Dr. Daniel Cohen",
-                body="Yes! Exploring layer by layer guarantees the minimum edge distance.",
-                category="Question",
-                student_id=None,
-            )
 
-            # Published Summary on CS101 Lecture 1 (so Lecture 1 + Lecture 2 appear in lecture order!)
             art1 = lec_svc.summarize_session_recording(
                 session_id=cs101_l1.id,
                 transcript_text=(
@@ -617,7 +654,6 @@ class NarratedDemoServer:
             )
             lec_svc.publish_artifact(art1.id, publish=True)
 
-            # CS101 Assignment 1 + Comparative & Final submissions from Omer Katz for real Class Rank
             cs101_a1 = hw_svc.create_assignment(
                 course_id=cs101.id,
                 title="Ex1 — Recursive Binary Search & Graph BFS",
@@ -658,7 +694,7 @@ class NarratedDemoServer:
                 submission_type="final",
             )
 
-            # Course 2: Data Structures & Algorithms (CS202)
+            # CS202
             cs202 = course_svc.create_course(
                 course_code="CS202",
                 name="Data Structures & Algorithms",
@@ -701,8 +737,7 @@ class NarratedDemoServer:
                 rubric_text="Rotation Invariants (50 pts), Collision Probing (50 pts)",
             )
 
-            # Fictional third student Yael Mizrahi (enrolled in CS202 only initially; joins CS101 via Course Number)
-            _, yael = course_svc.enroll_student_by_code(
+            course_svc.enroll_student_by_code(
                 course_code="CS202",
                 full_name="Yael Mizrahi",
                 email="yael.mizrahi@university.edu",
@@ -714,6 +749,7 @@ class NarratedDemoServer:
                 base_url=base_url,
                 lecturer_user="daniel.cohen",
                 lecturer_pw="ClassPulse2026!",
+                ta_user="maya.ta",
                 cs101_id=int(cs101.id),
                 cs101_code="CS101",
                 cs101_l1_id=int(cs101_l1.id),
@@ -760,19 +796,24 @@ def capture_pil(cdp: CDPDriver, expected_size: tuple[int, int]) -> Image.Image:
     return img
 
 
-def get_el_center(cdp: CDPDriver, selector: str) -> tuple[float, float]:
+def get_el_rect(cdp: CDPDriver, selector: str) -> tuple[float, float, float, float]:
     pos = cdp.eval_js(
         f"""(() => {{
             const el = document.querySelector({json.dumps(selector)});
             if (!el) return null;
             el.scrollIntoView({{ block: 'nearest', inline: 'nearest' }});
             const r = el.getBoundingClientRect();
-            return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }};
+            return {{ x: r.left, y: r.top, w: r.width, h: r.height }};
         }})()"""
     )
     if not pos:
-        return (720.0, 450.0)
-    return (float(pos["x"]), float(pos["y"]))
+        return (600.0, 380.0, 200.0, 56.0)
+    return (float(pos["x"]), float(pos["y"]), float(pos["w"]), float(pos["h"]))
+
+
+def get_el_center(cdp: CDPDriver, selector: str) -> tuple[float, float]:
+    x, y, w, h = get_el_rect(cdp, selector)
+    return (x + w / 2.0, y + h / 2.0)
 
 
 def click_el_js(cdp: CDPDriver, selector: str) -> tuple[float, float]:
@@ -787,7 +828,7 @@ def click_el_js(cdp: CDPDriver, selector: str) -> tuple[float, float]:
     return pos
 
 
-def type_el_js(cdp: CDPDriver, selector: str, value: str) -> tuple[float, float]:
+def set_input_val(cdp: CDPDriver, selector: str, value: str) -> tuple[float, float]:
     pos = get_el_center(cdp, selector)
     cdp.eval_js(
         f"""(() => {{
@@ -799,7 +840,6 @@ def type_el_js(cdp: CDPDriver, selector: str, value: str) -> tuple[float, float]
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
         }})()"""
     )
-    time.sleep(0.10)
     return pos
 
 
@@ -817,7 +857,7 @@ def set_file_input(cdp: CDPDriver, selector: str, file_path: Path) -> None:
         "DOM.setFileInputFiles",
         {"files": [str(file_path.resolve())], "nodeId": node_id},
     )
-    time.sleep(0.22)
+    time.sleep(0.20)
 
 
 def scroll_into_view(cdp: CDPDriver, selector: str, block: str = "center") -> None:
@@ -827,81 +867,171 @@ def scroll_into_view(cdp: CDPDriver, selector: str, block: str = "center") -> No
             if (el) el.scrollIntoView({{ block: {json.dumps(block)}, behavior: 'instant' }});
         }})()"""
     )
-    time.sleep(0.12)
+    time.sleep(0.10)
+
+
+def read_tab_meta(cdp: CDPDriver) -> tuple[str, Optional[Image.Image]]:
+    info = cdp.eval_js(
+        """(() => {
+            const ic = document.getElementById('cp-favicon') || document.querySelector("link[rel*='icon']");
+            return { title: document.title || 'ClassPulse', href: ic ? (ic.href || '') : '' };
+        })()"""
+    )
+    title = str((info or {}).get("title") or "ClassPulse")
+    href = str((info or {}).get("href") or "")
+    icon_img: Optional[Image.Image] = None
+    if href.startswith("data:image/") and "," in href:
+        try:
+            raw = base64.b64decode(href.split(",", 1)[1])
+            icon_img = Image.open(io.BytesIO(raw)).convert("RGBA")
+        except Exception:
+            icon_img = None
+    return title, icon_img
 
 
 # ---------------------------------------------------------------------------
-# Audio-Synchronized Compositor (1920x1080 @ 24fps)
+# Audio-Synchronized Compositor with Device Badges, Chrome Tab Bar & Spotlights
 # ---------------------------------------------------------------------------
+
+def render_mock_slides_image() -> Image.Image:
+    """Create a realistic Lecture Slides presentation canvas for Chrome Tab 1."""
+    img = Image.new("RGB", (DESKTOP_W, DESKTOP_H), (249, 250, 251))
+    d = ImageDraw.Draw(img)
+    # Subtle top slide header bar
+    d.rectangle([0, 0, DESKTOP_W, 88], fill=(30, 41, 59))
+    d.text((54, 24), "CS101 · Lecture 2: Recursion & Breadth-First Search", fill=TEXT_WHITE, font=FONT_CARD_H)
+    d.rounded_rectangle([1200, 24, 1386, 62], radius=12, fill=(51, 65, 85))
+    d.text((1232, 32), "Slide 14 / 28", fill=(226, 232, 240), font=FONT_BADGE)
+
+    # Left slide content: Recursion Base Case
+    d.rounded_rectangle([54, 126, 700, 796], radius=18, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    d.text((90, 160), "Base Case & Recursive Step", fill=TEXT_DARK, font=FONT_SLIDE_H)
+    bullets = [
+        "1. Every recursive call must narrow the problem bounds.",
+        "2. Check termination before descending (lo > hi).",
+        "3. Combine subproblem results in O(1) or O(n).",
+        "4. BFS explores nodes layer by layer via FIFO queue.",
+    ]
+    yy = 236
+    for b in bullets:
+        d.ellipse([94, yy + 10, 106, yy + 22], fill=ACCENT_INDIGO)
+        d.text((122, yy), b, fill=(51, 65, 85), font=FONT_SLIDE_B)
+        yy += 56
+
+    # Code block inside left slide card
+    d.rounded_rectangle([90, 480, 664, 754], radius=14, fill=(15, 23, 42))
+    code_lines = [
+        "def binary_search(arr, target, lo, hi):",
+        "    if lo > hi:          # base case",
+        "        return -1",
+        "    mid = (lo + hi) // 2",
+        "    if arr[mid] == target:",
+        "        return mid",
+        "    return binary_search(...)",
+    ]
+    cy = 506
+    for ln in code_lines:
+        d.text((116, cy), ln, fill=(165, 243, 252), font=FONT_SLIDE_CODE)
+        cy += 32
+
+    # Right slide content: Visual BFS graph diagram
+    d.rounded_rectangle([740, 126, 1386, 796], radius=18, fill=(255, 255, 255), outline=(203, 213, 225), width=2)
+    d.text((776, 160), "Layer-by-Layer Traversal Tree", fill=TEXT_DARK, font=FONT_SLIDE_H)
+    nodes = [
+        (1063, 280, "S (d=0)"),
+        (910, 430, "A (d=1)"),
+        (1216, 430, "B (d=1)"),
+        (820, 610, "C (d=2)"),
+        (1000, 610, "D (d=2)"),
+        (1216, 610, "Goal (d=2)"),
+    ]
+    edges = [(0, 1), (0, 2), (1, 3), (1, 4), (2, 5)]
+    for u, v in edges:
+        d.line([nodes[u][0], nodes[u][1], nodes[v][0], nodes[v][1]], fill=(148, 163, 184), width=4)
+    for idx, (nx, ny, lbl) in enumerate(nodes):
+        fill_c = ACCENT_EMERALD if idx == 5 else (ACCENT_INDIGO if idx == 0 else (224, 231, 255))
+        txt_c = TEXT_WHITE if idx in (0, 5) else TEXT_DARK
+        d.rounded_rectangle([nx - 66, ny - 30, nx + 66, ny + 30], radius=16, fill=fill_c, outline=ACCENT_INDIGO, width=2)
+        d.text((nx - 42, ny - 10), lbl, fill=txt_c, font=FONT_CALLOUT)
+
+    return img
+
 
 class NarratedCompositor:
-    """Renders 24fps composited frames locked to exact narration beat end frames."""
+    """Renders 24fps composited frames with explicit device badges, Chrome tab bar & spotlights."""
 
     def __init__(self, raw_video_mp4: Path, ffmpeg_exe: str, total_audio_sec: float) -> None:
         self.raw_video_mp4 = raw_video_mp4
         self.total_audio_sec = total_audio_sec
-        self.expected_total_frames = max(1, int(round(total_audio_sec * FPS)))
         self.frames_written = 0
 
-        self.chapter_label = "01 · LECTURER SETUP & COURSE CREATION"
-        self.caption = "ClassPulse — Classroom Engagement, AI Summaries & Student Grading"
+        self.chapter_label = "01 · LECTURER SIGN-IN & WORKSPACE"
+        self.caption = "ClassPulse — Classroom Attendance, AI Summaries & Guided Grading"
         self.layout_mode = "desktop"  # "desktop" | "dual" | "title"
+
+        self.desk_role = "LECTURER · DESKTOP WEB"
+        self.desk_role_color = ACCENT_INDIGO
+        self.mob_role = "STUDENT · MOBILE APP"
+        self.mob_role_color = ACCENT_CORAL
+
+        self.tab_mode = "normal"  # "normal" | "presenting_slides"
+        self.tab_title = "ClassPulse — Lecturer Portal"
+        self.tab_favicon: Optional[Image.Image] = None
+        self.tab_alert_callout: str = ""
+
         self.cursor_x = 960.0
         self.cursor_y = 540.0
         self.cursor_visible = False
 
         self._desktop_img = Image.new("RGB", (DESKTOP_W, DESKTOP_H), (248, 250, 252))
+        self._slides_img = render_mock_slides_image()
         self._mobile_img = Image.new("RGB", (MOBILE_W, MOBILE_H), (248, 250, 252))
 
         cmd = [
-            ffmpeg_exe,
-            "-y",
-            "-f", "rawvideo",
-            "-vcodec", "rawvideo",
-            "-pix_fmt", "rgb24",
-            "-s", f"{OUT_W}x{OUT_H}",
-            "-r", str(FPS),
-            "-i", "-",
-            "-an",
-            "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", "18",
-            "-pix_fmt", "yuv420p",
+            ffmpeg_exe, "-y",
+            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{OUT_W}x{OUT_H}", "-r", str(FPS), "-i", "-", "-an",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
             str(self.raw_video_mp4),
         ]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
 
-        self.desk_single_box = ((OUT_W - 1440) // 2, 84, 1440, 900)
-        self.dual_desk_box = (48, 114, 1320, 825)
-        self.dual_mob_box = (1454, 108, 390, 844)
+        # Crisp non-overlapping layout boxes leaving room for device role badge + Chrome tab bar!
+        self.desk_single_box = (240, 140, 1440, 856)
+        self.dual_desk_box = (48, 150, 1320, 785)
+        self.dual_mob_box = (1454, 146, 390, 824)
 
-    def _screen_coords(self, target: str, bx: float, by: float) -> tuple[float, float]:
+    def _screen_rect(self, target: str, bx: float, by: float, bw: float, bh: float) -> tuple[float, float, float, float]:
         if self.layout_mode == "desktop":
             ox, oy, w, h = self.desk_single_box
-            return ox + (bx / DESKTOP_W) * w, oy + (by / DESKTOP_H) * h
+            sx, sy = w / DESKTOP_W, h / DESKTOP_H
+            return (ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
         if target == "desktop":
             ox, oy, w, h = self.dual_desk_box
-            return ox + (bx / DESKTOP_W) * w, oy + (by / DESKTOP_H) * h
+            sx, sy = w / DESKTOP_W, h / DESKTOP_H
+            return (ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
         ox, oy, w, h = self.dual_mob_box
-        return ox + (bx / MOBILE_W) * w, oy + (by / MOBILE_H) * h
+        sx, sy = w / MOBILE_W, h / MOBILE_H
+        return (ox + bx * sx, oy + by * sy, bw * sx, bh * sy)
+
+    def _screen_coords(self, target: str, bx: float, by: float) -> tuple[float, float]:
+        x, y, _, _ = self._screen_rect(target, bx, by, 0, 0)
+        return x, y
 
     def _draw_chrome_bars(self, draw: ImageDraw.ImageDraw) -> None:
-        # Top bar
-        draw.rectangle([0, 0, OUT_W, 74], fill=CARD_DARK)
-        draw.line([0, 74, OUT_W, 74], fill=BORDER_SLATE, width=2)
-        draw.ellipse([32, 23, 60, 51], fill=ACCENT_INDIGO)
-        draw.ellipse([40, 31, 52, 43], fill=ACCENT_EMERALD)
-        draw.text((74, 24), "ClassPulse", fill=TEXT_WHITE, font=FONT_BRAND)
+        draw.rectangle([0, 0, OUT_W, 68], fill=CARD_DARK)
+        draw.line([0, 68, OUT_W, 68], fill=BORDER_SLATE, width=2)
+        draw.ellipse([30, 20, 58, 48], fill=ACCENT_INDIGO)
+        draw.ellipse([38, 28, 50, 40], fill=ACCENT_EMERALD)
+        draw.text((72, 21), "ClassPulse", fill=TEXT_WHITE, font=FONT_BRAND)
 
-        # Chapter badge pill
-        pill_w = max(360, int(len(self.chapter_label) * 10.6) + 40)
-        draw.rounded_rectangle([240, 18, 240 + pill_w, 56], radius=16, fill=(30, 41, 59), outline=ACCENT_INDIGO, width=2)
-        draw.text((260, 26), self.chapter_label, fill=(199, 210, 254), font=FONT_BADGE)
+        pill_w = max(360, int(len(self.chapter_label) * 9.8) + 40)
+        draw.rounded_rectangle([235, 16, 235 + pill_w, 52], radius=16, fill=(30, 41, 59), outline=ACCENT_INDIGO, width=2)
+        draw.text((254, 24), self.chapter_label, fill=(199, 210, 254), font=FONT_BADGE)
 
-        # Progress bar on top right
         cur_s = self.frames_written / FPS
         frac = min(1.0, max(0.0, cur_s / max(1.0, self.total_audio_sec)))
-        bar_x, bar_y, bar_w, bar_h = 1520, 32, 270, 10
+        bar_x, bar_y, bar_w, bar_h = 1520, 29, 265, 10
         draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + bar_h], radius=5, fill=(30, 41, 59))
         if frac > 0.0:
             draw.rounded_rectangle(
@@ -909,12 +1039,74 @@ class NarratedCompositor:
                 radius=5,
                 fill=ACCENT_EMERALD,
             )
-        draw.text((1806, 25), f"{int(cur_s)}s / {int(round(self.total_audio_sec))}s", fill=TEXT_MUTED, font=FONT_BADGE)
+        draw.text((1800, 22), f"{int(cur_s)}s / {int(round(self.total_audio_sec))}s", fill=TEXT_MUTED, font=FONT_BADGE)
 
-        # Bottom caption bar
-        draw.rectangle([0, OUT_H - 78, OUT_W, OUT_H], fill=CARD_DARK)
-        draw.line([0, OUT_H - 78, OUT_W, OUT_H - 78], fill=BORDER_SLATE, width=2)
-        draw.text((48, OUT_H - 54), self.caption, fill=TEXT_WHITE, font=FONT_CAPTION)
+        draw.rectangle([0, OUT_H - 72, OUT_W, OUT_H], fill=CARD_DARK)
+        draw.line([0, OUT_H - 72, OUT_W, OUT_H - 72], fill=BORDER_SLATE, width=2)
+        draw.text((48, OUT_H - 50), self.caption, fill=TEXT_WHITE, font=FONT_CAPTION)
+
+    def _draw_browser_header(
+        self,
+        canvas: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        ox: int,
+        oy: int,
+        w: int,
+        role_text: str,
+        role_color: tuple[int, int, int],
+        pulse_phase: float = 0.0,
+    ) -> None:
+        # Device/Role label pill sits cleanly above Chrome tab strip
+        badge_w = max(210, int(len(role_text) * 9.6) + 28)
+        draw.rounded_rectangle([ox, oy - 64, ox + badge_w, oy - 38], radius=12, fill=role_color)
+        draw.text((ox + 14, oy - 60), role_text, fill=TEXT_WHITE, font=FONT_SMALL)
+
+        # Chrome Browser Tab Strip directly atop viewport frame
+        strip_y1, strip_y2 = oy - 34, oy
+        draw.rounded_rectangle([ox - 4, strip_y1, ox + w + 4, strip_y2 + 6], radius=10, fill=CHROME_BAR_BG, outline=BORDER_SLATE, width=2)
+
+        if self.tab_mode == "presenting_slides":
+            # Tab 1 (Active): CS101 Lecture Slides
+            t1x1, t1x2 = ox + 10, ox + 265
+            draw.rounded_rectangle([t1x1, strip_y1 + 4, t1x2, strip_y2 + 2], radius=8, fill=CHROME_TAB_ACTIVE)
+            draw.rounded_rectangle([t1x1 + 10, strip_y1 + 10, t1x1 + 24, strip_y1 + 24], radius=3, fill=ACCENT_INDIGO)
+            draw.text((t1x1 + 32, strip_y1 + 9), "CS101 Slides — Recursion", fill=TEXT_DARK, font=FONT_TAB_BOLD)
+
+            # Tab 2 (Background): Live ClassPulse tab with real dynamic favicon + title!
+            t2x1, t2x2 = t1x2 + 8, t1x2 + 295
+            has_alert = "(" in self.tab_title or bool(self.tab_alert_callout)
+            tab2_fill = (254, 242, 242) if has_alert else CHROME_TAB_IDLE
+            tab2_text = (153, 27, 27) if has_alert else TEXT_WHITE
+            draw.rounded_rectangle([t2x1, strip_y1 + 4, t2x2, strip_y2], radius=8, fill=tab2_fill)
+            if self.tab_favicon is not None:
+                ico = self.tab_favicon.resize((20, 20), Image.Resampling.LANCZOS)
+                canvas.paste(ico, (t2x1 + 8, strip_y1 + 7), ico if ico.mode == "RGBA" else None)
+            else:
+                draw.ellipse([t2x1 + 10, strip_y1 + 9, t2x1 + 24, strip_y1 + 23], fill=ACCENT_RED if has_alert else ACCENT_INDIGO)
+            clean_t = " ".join(re.sub(r"[^\x20-\x7E\u2014]", "", self.tab_title).split())
+            short_t = (clean_t[:27] + "...") if len(clean_t) > 30 else clean_t
+            draw.text((t2x1 + 34, strip_y1 + 9), short_t, fill=tab2_text, font=FONT_TAB_BOLD if has_alert else FONT_TAB)
+
+            if self.tab_alert_callout:
+                pw = 3 if int(pulse_phase * 2) % 2 == 0 else 2
+                draw.rounded_rectangle([t2x1 - 3, strip_y1 + 1, t2x2 + 3, strip_y2 + 3], radius=10, outline=ACCENT_RED, width=pw)
+                cbox_x = t2x2 + 22
+                cbox_y = strip_y1 + 2
+                cw = int(len(self.tab_alert_callout) * 9.0) + 30
+                draw.rounded_rectangle([cbox_x, cbox_y, cbox_x + cw, cbox_y + 30], radius=9, fill=ACCENT_RED)
+                draw.polygon([(cbox_x, cbox_y + 8), (cbox_x - 13, cbox_y + 15), (cbox_x, cbox_y + 22)], fill=ACCENT_RED)
+                draw.text((cbox_x + 14, cbox_y + 5), self.tab_alert_callout, fill=TEXT_WHITE, font=FONT_CALLOUT)
+        else:
+            tx1, tx2 = ox + 10, ox + 320
+            draw.rounded_rectangle([tx1, strip_y1 + 4, tx2, strip_y2 + 2], radius=8, fill=CHROME_TAB_ACTIVE)
+            if self.tab_favicon is not None:
+                ico = self.tab_favicon.resize((20, 20), Image.Resampling.LANCZOS)
+                canvas.paste(ico, (tx1 + 8, strip_y1 + 7), ico if ico.mode == "RGBA" else None)
+            else:
+                draw.ellipse([tx1 + 10, strip_y1 + 9, tx1 + 24, strip_y1 + 23], fill=ACCENT_INDIGO)
+            clean_t = " ".join(re.sub(r"[^\x20-\x7E\u2014]", "", self.tab_title).split())
+            short_t = (clean_t[:30] + "...") if len(clean_t) > 33 else clean_t
+            draw.text((tx1 + 34, strip_y1 + 9), short_t, fill=TEXT_DARK, font=FONT_TAB_BOLD)
 
     def _draw_cursor(self, canvas: Image.Image, ripple_r: float = 0.0, ripple_alpha: float = 0.0) -> None:
         if not self.cursor_visible:
@@ -922,39 +1114,72 @@ class NarratedCompositor:
         draw = ImageDraw.Draw(canvas, "RGBA")
         cx, cy = int(round(self.cursor_x)), int(round(self.cursor_y))
         if ripple_r > 1.0 and ripple_alpha > 0.0:
-            a = int(220 * ripple_alpha)
+            a = int(225 * ripple_alpha)
             draw.ellipse(
                 [cx - ripple_r, cy - ripple_r, cx + ripple_r, cy + ripple_r],
                 outline=(99, 102, 241, a),
                 width=4,
             )
         pts = [
-            (cx, cy),
-            (cx, cy + 24),
-            (cx + 7, cy + 19),
-            (cx + 12, cy + 29),
-            (cx + 16, cy + 27),
-            (cx + 11, cy + 17),
-            (cx + 19, cy + 17),
+            (cx, cy), (cx, cy + 24), (cx + 7, cy + 19),
+            (cx + 12, cy + 29), (cx + 16, cy + 27), (cx + 11, cy + 17), (cx + 19, cy + 17),
         ]
         draw.polygon(pts, fill=(15, 23, 42, 245), outline=(255, 255, 255, 255))
 
-    def _compose_frame(self, ripple_r: float = 0.0, ripple_alpha: float = 0.0) -> Image.Image:
+    def _compose_frame(
+        self,
+        ripple_r: float = 0.0,
+        ripple_alpha: float = 0.0,
+        spotlight: Optional[tuple[tuple[float, float, float, float], str, float]] = None,
+    ) -> Image.Image:
         canvas = Image.new("RGB", (OUT_W, OUT_H), BG_DARK)
         draw = ImageDraw.Draw(canvas)
+        pulse = (self.frames_written % 24) / 24.0
+
         if self.layout_mode == "desktop":
             ox, oy, w, h = self.desk_single_box
-            draw.rounded_rectangle([ox - 6, oy - 6, ox + w + 6, oy + h + 6], radius=14, fill=(30, 41, 59), outline=BORDER_SLATE, width=2)
-            canvas.paste(self._desktop_img.resize((w, h), Image.Resampling.LANCZOS), (ox, oy))
+            draw.rounded_rectangle([ox - 4, oy - 4, ox + w + 4, oy + h + 4], radius=12, fill=(30, 41, 59), outline=BORDER_SLATE, width=2)
+            desk_src = self._slides_img if self.tab_mode == "presenting_slides" else self._desktop_img
+            canvas.paste(desk_src.resize((w, h), Image.Resampling.LANCZOS), (ox, oy))
+            self._draw_browser_header(canvas, draw, ox, oy, w, self.desk_role, self.desk_role_color, pulse_phase=pulse)
+
         elif self.layout_mode == "dual":
             dx, dy, dw, dh = self.dual_desk_box
-            draw.rounded_rectangle([dx - 5, dy - 5, dx + dw + 5, dy + dh + 5], radius=12, fill=(30, 41, 59), outline=BORDER_SLATE, width=2)
-            canvas.paste(self._desktop_img.resize((dw, dh), Image.Resampling.LANCZOS), (dx, dy))
+            draw.rounded_rectangle([dx - 4, dy - 4, dx + dw + 4, dy + dh + 4], radius=12, fill=(30, 41, 59), outline=BORDER_SLATE, width=2)
+            desk_src = self._slides_img if self.tab_mode == "presenting_slides" else self._desktop_img
+            canvas.paste(desk_src.resize((dw, dh), Image.Resampling.LANCZOS), (dx, dy))
+            self._draw_browser_header(canvas, draw, dx, dy, dw, self.desk_role, self.desk_role_color, pulse_phase=pulse)
 
             mx, my, mw, mh = self.dual_mob_box
-            draw.rounded_rectangle([mx - 14, my - 22, mx + mw + 14, my + mh + 22], radius=32, fill=(17, 24, 39), outline=(71, 85, 105), width=3)
+            mb_w = max(195, int(len(self.mob_role) * 9.5) + 26)
+            draw.rounded_rectangle([mx - 10, my - 60, mx - 10 + mb_w, my - 34], radius=12, fill=self.mob_role_color)
+            draw.text((mx + 4, my - 56), self.mob_role, fill=TEXT_WHITE, font=FONT_SMALL)
+
+            draw.rounded_rectangle([mx - 14, my - 22, mx + mw + 14, my + mh + 20], radius=32, fill=(17, 24, 39), outline=(71, 85, 105), width=3)
             draw.rounded_rectangle([mx + mw // 2 - 46, my - 13, mx + mw // 2 + 46, my - 5], radius=4, fill=(30, 41, 59))
             canvas.paste(self._mobile_img.resize((mw, mh), Image.Resampling.LANCZOS), (mx, my))
+
+        if spotlight is not None:
+            rect, label, alpha = spotlight
+            sx, sy, sw, sh = rect
+            pad = 6
+            s_draw = ImageDraw.Draw(canvas, "RGBA")
+            ring_a = int(170 + 80 * alpha)
+            s_draw.rounded_rectangle(
+                [sx - pad, sy - pad, sx + sw + pad, sy + sh + pad],
+                radius=12,
+                outline=(244, 63, 94, ring_a),
+                width=4,
+            )
+            if label:
+                lw = int(len(label) * 9.0) + 28
+                lx = max(24, min(OUT_W - lw - 24, sx))
+                if sy < 305 and (sy + sh + 46) < (OUT_H - 82):
+                    ly = sy + sh + 10
+                else:
+                    ly = max(148, sy - 40)
+                s_draw.rounded_rectangle([lx, ly, lx + lw, ly + 30], radius=9, fill=(15, 23, 42, 238), outline=(244, 63, 94, 240), width=2)
+                s_draw.text((lx + 14, ly + 5), label, fill=TEXT_WHITE, font=FONT_CALLOUT)
 
         self._draw_chrome_bars(draw)
         self._draw_cursor(canvas, ripple_r=ripple_r, ripple_alpha=ripple_alpha)
@@ -977,6 +1202,14 @@ class NarratedCompositor:
         chapter: Optional[str] = None,
         caption: Optional[str] = None,
         layout: Optional[str] = None,
+        desk_role: Optional[str] = None,
+        desk_role_color: Optional[tuple[int, int, int]] = None,
+        mob_role: Optional[str] = None,
+        mob_role_color: Optional[tuple[int, int, int]] = None,
+        tab_mode: Optional[str] = None,
+        tab_title: Optional[str] = None,
+        tab_favicon: Optional[Image.Image] = None,
+        tab_alert_callout: Optional[str] = None,
     ) -> None:
         if desktop is not None:
             self._desktop_img = desktop
@@ -988,6 +1221,22 @@ class NarratedCompositor:
             self.caption = caption
         if layout is not None:
             self.layout_mode = layout
+        if desk_role is not None:
+            self.desk_role = desk_role
+        if desk_role_color is not None:
+            self.desk_role_color = desk_role_color
+        if mob_role is not None:
+            self.mob_role = mob_role
+        if mob_role_color is not None:
+            self.mob_role_color = mob_role_color
+        if tab_mode is not None:
+            self.tab_mode = tab_mode
+        if tab_title is not None:
+            self.tab_title = tab_title
+        if tab_favicon is not None:
+            self.tab_favicon = tab_favicon
+        if tab_alert_callout is not None:
+            self.tab_alert_callout = tab_alert_callout
 
     def render_card_frames(self, title: str, subtitle: str, bullets: list[str], seconds: float) -> None:
         prev_layout = self.layout_mode
@@ -995,13 +1244,13 @@ class NarratedCompositor:
         self.cursor_visible = False
         canvas = Image.new("RGB", (OUT_W, OUT_H), BG_DARK)
         draw = ImageDraw.Draw(canvas)
-        draw.rounded_rectangle([210, 165, 1710, 915], radius=24, fill=(22, 31, 52), outline=BORDER_SLATE, width=2)
-        draw.ellipse([275, 222, 331, 278], fill=ACCENT_INDIGO)
-        draw.ellipse([290, 237, 316, 263], fill=ACCENT_EMERALD)
-        draw.text((352, 230), "ClassPulse University Engagement Platform", fill=(165, 180, 252), font=FONT_CARD_H)
-        draw.text((275, 320), title, fill=TEXT_WHITE, font=FONT_TITLE_XL)
-        draw.text((275, 405), subtitle, fill=(203, 213, 225), font=FONT_TITLE_SUB)
-        y = 492
+        draw.rounded_rectangle([210, 160, 1710, 915], radius=24, fill=(22, 31, 52), outline=BORDER_SLATE, width=2)
+        draw.ellipse([275, 220, 331, 276], fill=ACCENT_INDIGO)
+        draw.ellipse([290, 235, 316, 261], fill=ACCENT_EMERALD)
+        draw.text((352, 228), "ClassPulse University Engagement Platform", fill=(165, 180, 252), font=FONT_CARD_H)
+        draw.text((275, 318), title, fill=TEXT_WHITE, font=FONT_TITLE_XL)
+        draw.text((275, 402), subtitle, fill=(203, 213, 225), font=FONT_TITLE_SUB)
+        y = 490
         for line in bullets:
             draw.ellipse([282, y + 8, 296, y + 22], fill=ACCENT_EMERALD)
             draw.text((318, y), line, fill=TEXT_WHITE, font=FONT_CARD_B)
@@ -1020,7 +1269,7 @@ class NarratedCompositor:
         n = max(1, int(round(seconds * FPS)))
         self._emit_image(self._compose_frame(), n)
 
-    def move_and_click(self, target: str, bx: float, by: float, glide_s: float = 0.28) -> None:
+    def move_cursor(self, target: str, bx: float, by: float, glide_s: float = 0.30) -> None:
         tx, ty = self._screen_coords(target, bx, by)
         sx, sy = self.cursor_x, self.cursor_y
         self.cursor_visible = True
@@ -1031,16 +1280,28 @@ class NarratedCompositor:
             self.cursor_x = sx + (tx - sx) * ease
             self.cursor_y = sy + (ty - sy) * ease
             self._emit_image(self._compose_frame(), 1)
+
+    def move_and_click(self, target: str, bx: float, by: float, glide_s: float = 0.30) -> None:
+        self.move_cursor(target, bx, by, glide_s=glide_s)
         for i in range(5):
             frac = (i + 1) / 5.0
             self._emit_image(self._compose_frame(ripple_r=8.0 + 24.0 * frac, ripple_alpha=1.0 - frac), 1)
+
+    def spotlight_rect(self, target: str, rect: tuple[float, float, float, float], label: str, seconds: float = 1.6) -> None:
+        bx, by, bw, bh = rect
+        self.move_cursor(target, bx + bw * 0.5, by + bh * 0.5, glide_s=0.30)
+        srect = self._screen_rect(target, bx, by, bw, bh)
+        n = max(4, int(round(seconds * FPS)))
+        for i in range(n):
+            alpha = 0.5 + 0.5 * math.sin(2.0 * math.pi * (i / 18.0))
+            self._emit_image(self._compose_frame(spotlight=(srect, label, alpha)), 1)
 
     def pad_to_beat_end(self, beat: TimedBeat) -> None:
         target_frame = int(round(beat.end_sec * FPS))
         delta = target_frame - self.frames_written
         if delta > 0:
             self._emit_image(self._compose_frame(), delta)
-        else:
+        elif delta < 0:
             print(f"[TIMING] Beat {beat.id} slightly overran by {-delta} frames ({-delta / FPS:.2f}s)")
 
     def close(self) -> float:
@@ -1054,16 +1315,49 @@ class NarratedCompositor:
 
 
 # ---------------------------------------------------------------------------
-# End-to-End Choreographed Walkthrough
+# Snap & Visual Action Helpers
 # ---------------------------------------------------------------------------
 
 def _snap_d(cdp: CDPDriver, comp: NarratedCompositor) -> None:
-    comp.update_state(desktop=capture_pil(cdp, (DESKTOP_W, DESKTOP_H)))
+    title, fav = read_tab_meta(cdp)
+    comp.update_state(
+        desktop=capture_pil(cdp, (DESKTOP_W, DESKTOP_H)),
+        tab_title=title,
+        tab_favicon=fav,
+    )
 
 
 def _snap_m(cdp: CDPDriver, comp: NarratedCompositor) -> None:
     comp.update_state(mobile=capture_pil(cdp, (MOBILE_W, MOBILE_H)))
 
+
+def type_animated(
+    cdp: CDPDriver,
+    target: str,
+    selector: str,
+    text: str,
+    comp: NarratedCompositor,
+    steps: int = 3,
+) -> tuple[float, float]:
+    """Focus input, move cursor there, and type incrementally so motion shows onscreen."""
+    cx, cy = get_el_center(cdp, selector)
+    comp.move_and_click(target, cx, cy, glide_s=0.22)
+    step_len = max(1, (len(text) + steps - 1) // steps)
+    for pos in range(step_len, len(text) + step_len, step_len):
+        partial = text[: min(len(text), pos)]
+        set_input_val(cdp, selector, partial)
+        time.sleep(0.06)
+        if target == "desktop":
+            _snap_d(cdp, comp)
+        else:
+            _snap_m(cdp, comp)
+        comp.hold(0.14)
+    return cx, cy
+
+
+# ---------------------------------------------------------------------------
+# Full 14-Beat End-to-End Walkthrough
+# ---------------------------------------------------------------------------
 
 def run_narrated_demo(out_mp4: Path) -> None:
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe() or shutil.which("ffmpeg")
@@ -1071,7 +1365,7 @@ def run_narrated_demo(out_mp4: Path) -> None:
         raise RuntimeError("ffmpeg binary not found")
     ffprobe_exe = _find_ffprobe(ffmpeg_exe)
 
-    work_dir = Path(tempfile.mkdtemp(prefix="cp_narr_work_"))
+    work_dir = Path(tempfile.mkdtemp(prefix="cp_narr_v2_work_"))
     audio_dir = work_dir / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1081,26 +1375,30 @@ def run_narrated_demo(out_mp4: Path) -> None:
     mobile_cdp = CDPDriver(seed.base_url)
 
     try:
-        # 1. Pre-render and measure exact narration beat timings
         timed_beats, master_audio_wav, total_audio_sec = prepare_timed_narration(
             audio_dir, ffmpeg_exe, ffprobe_exe
         )
         beat_by_id = {b.id: b for b in timed_beats}
 
-        # Prepare demo upload artifacts inside temp work_dir
+        # Temp files for roster CSV import, lecture transcript upload, and homework uploads
+        roster_csv_path = work_dir / "cs101_roster_extra.csv"
+        roster_csv_path.write_text(
+            "325114400, Amit Ben-David, amit.bd@university.edu\n",
+            encoding="utf-8",
+        )
+
         lecture2_transcript_file = work_dir / "CS101_Lecture2_Recursion_GraphSearch.txt"
         lecture2_transcript_file.write_text(
             "[00:00] Welcome back to CS101 Lecture 2: Recursion and Graph Search.\n"
-            "[05:20] Every recursive function requires a clear base case to guarantee termination.\n"
-            "[14:45] Breadth-First Search uses a FIFO queue to find shortest paths in unweighted graphs.\n"
-            "[24:10] Depth-First Search explores branches deeply via recursion stack or explicit stack.\n"
+            "[05:20] Every recursive function needs a clear base case to guarantee termination.\n"
+            "[14:45] Breadth-First Search uses a FIFO queue to find shortest unweighted paths.\n"
+            "[24:10] Depth-First Search explores branches deeply via recursion or an explicit stack.\n"
             "[31:00] Action item: complete Ex1 Recursive Binary Search and BFS before Friday.\n",
             encoding="utf-8",
         )
 
         comp_draft_py = work_dir / "noa_practice_draft.py"
         comp_draft_py.write_text(
-            "from collections import deque\n\n"
             "def binary_search_rec(arr: list[int], target: int, lo: int = 0, hi: int | None = None) -> int:\n"
             "    if hi is None:\n"
             "        hi = len(arr) - 1\n"
@@ -1119,7 +1417,7 @@ def run_narrated_demo(out_mp4: Path) -> None:
         final_py.write_text(
             "from collections import deque\n\n"
             "def binary_search_rec(arr: list[int], target: int, lo: int = 0, hi: int | None = None) -> int:\n"
-            "    \"\"\"Recursive binary search with explicit O(log n) bounds.\"\"\"\n"
+            "    \"\"\"Recursive binary search with O(log n) bounds.\"\"\"\n"
             "    if hi is None:\n"
             "        hi = len(arr) - 1\n"
             "    if lo > hi:\n"
@@ -1155,19 +1453,24 @@ def run_narrated_demo(out_mp4: Path) -> None:
         comp = NarratedCompositor(raw_video_mp4, ffmpeg_exe, total_audio_sec)
 
         # ------------------------------------------------------------------
-        # BEAT 01: Opening Title + Lecturer Login + Clean Dashboard Overview
+        # BEAT 01: Intro + Lecturer Sign-In + Clean Overview Hub
         # ------------------------------------------------------------------
         b1 = beat_by_id["01_intro_login"]
         print(f"[Beat 01] {b1.id} -> target {b1.end_sec:.2f}s")
-        comp.update_state(chapter=b1.chapter, caption=b1.caption)
+        comp.update_state(
+            chapter=b1.chapter,
+            caption=b1.caption,
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
+        )
         comp.render_card_frames(
             "ClassPulse Walkthrough",
-            "End-to-End Classroom Attendance, AI Summaries & Guided Grading",
+            "Complete Multi-Device Platform: Lecturer Desktop, Projector, Phone Cam & Student Portal",
             [
-                "Exact Course Numbers & Lecturer Enrollment Approvals",
-                "Rotating Lecture QR + SCRFD Headcount Discrepancy Detection",
-                "Structured Lecture Summaries with Draft / Publish Controls",
-                "Remote Student Portal, Comparative Practice Rank & Final Submit",
+                "Courses, CSV Rosters, TA RBAC & Course-Number Join Approvals",
+                "5s Anti-Proxy Projector QR, Phone Cam SCRFD Headcount & Discrepancy Alerts",
+                "Live Polls, Chrome Tab Alert While Presenting, Q&A Pinning & Pop-Out",
+                "Structured Lecture Summaries, Remote Student Tree, Practice Rank & Final Grading",
             ],
             seconds=2.2,
         )
@@ -1175,227 +1478,529 @@ def run_narrated_demo(out_mp4: Path) -> None:
         comp.update_state(layout="desktop")
         desktop_cdp.goto(f"{seed.base_url}/teacher/login", settle_s=0.5)
         _snap_d(desktop_cdp, comp)
-        comp.hold(0.5)
+        comp.hold(0.4)
 
-        cx, cy = type_el_js(desktop_cdp, "#login-identifier", seed.lecturer_user)
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        type_el_js(desktop_cdp, "#login-password", seed.lecturer_pw)
-        _snap_d(desktop_cdp, comp)
-
+        type_animated(desktop_cdp, "desktop", "#login-identifier", seed.lecturer_user, comp, steps=2)
+        type_animated(desktop_cdp, "desktop", "#login-password", seed.lecturer_pw, comp, steps=2)
         cx, cy = click_el_js(desktop_cdp, "#btn-lecturer-signin")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
+        comp.move_and_click("desktop", cx, cy)
         desktop_cdp.wait_for("location.pathname === '/teacher' && !!document.getElementById('tab-overview')", timeout=8.0)
         time.sleep(0.45)
         _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, ".cp-hub-grid"),
+            "Organized 4x2 Lecturer Overview Hub",
+            seconds=2.2,
+        )
         comp.pad_to_beat_end(b1)
 
         # ------------------------------------------------------------------
-        # BEAT 02: Custom Course Number CS305 + Student Join Request + Approval
+        # BEAT 02: Exact Course Number (CS305) + CSV Roster & TA Staff
         # ------------------------------------------------------------------
-        b2 = beat_by_id["02_course_num_and_join"]
+        b2 = beat_by_id["02_course_number_and_staff"]
         print(f"[Beat 02] {b2.id} -> target {b2.end_sec:.2f}s")
         comp.update_state(chapter=b2.chapter, caption=b2.caption)
 
         cx, cy = get_el_center(desktop_cdp, "button[onclick*='modal-new-course']")
         desktop_cdp.eval_js("openModal('modal-new-course')")
         time.sleep(0.25)
-        comp.move_and_click("desktop", cx, cy, glide_s=0.24)
-        type_el_js(desktop_cdp, "#new-course-code", "CS305")
-        type_el_js(desktop_cdp, "#new-course-name", "Software Architecture")
-        _snap_d(desktop_cdp, comp)
-        comp.hold(0.5)
+        comp.move_and_click("desktop", cx, cy)
+        type_animated(desktop_cdp, "desktop", "#new-course-code", "CS305", comp, steps=2)
+        type_animated(desktop_cdp, "desktop", "#new-course-name", "Software Architecture", comp, steps=3)
 
         cx, cy = click_el_js(desktop_cdp, "button[onclick*='submitNewCourse']")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        time.sleep(0.7)
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.65)
         desktop_cdp.eval_js("switchTab('tab-course-details')")
         time.sleep(0.35)
         _snap_d(desktop_cdp, comp)
-        comp.hold(0.8)
-
-        # Navigate lecturer back to CS101 Lecture 2
-        desktop_cdp.goto(
-            f"{seed.base_url}/teacher?course_id={seed.cs101_id}&session_id={seed.cs101_l2_id}",
-            settle_s=0.5,
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#course-details-number"),
+            "Exact Course Number 'CS305' Saved!",
+            seconds=1.8,
         )
 
-        # Dual layout: Yael Mizrahi logs in on Mobile and requests to join CS101 by Course Number
-        mobile_cdp.goto(f"{seed.base_url}/student", settle_s=0.5)
-        type_el_js(mobile_cdp, "#login-name", seed.yael_name)
-        type_el_js(mobile_cdp, "#login-sid", seed.yael_sid)
-        click_el_js(mobile_cdp, "#btn-student-signin")
-        mobile_cdp.wait_for("!!document.getElementById('join-course-code-input')", timeout=8.0)
-        time.sleep(0.35)
-        comp.update_state(layout="dual")
-        _snap_d(desktop_cdp, comp)
-        _snap_m(mobile_cdp, comp)
-
-        cx, cy = type_el_js(mobile_cdp, "#join-course-code-input", "CS101")
-        comp.move_and_click("mobile", cx, cy, glide_s=0.22)
-        cx, cy = click_el_js(mobile_cdp, "#btn-join-course-by-number")
-        comp.move_and_click("mobile", cx, cy, glide_s=0.22)
-        mobile_cdp.wait_for(
-            "document.getElementById('join-course-feedback').innerText.length > 0",
-            timeout=6.0,
-        )
-        time.sleep(0.55)
-        _snap_m(mobile_cdp, comp)
-
-        # Lecturer sidebar badge lights up; open Roster & click Approve
-        desktop_cdp.eval_js("loadPendingEnrollmentRequests()")
-        time.sleep(0.45)
-        _snap_d(desktop_cdp, comp)
-        comp.hold(0.6)
-
-        cx, cy = get_el_center(desktop_cdp, "#tab-btn-course-monitor")
+        # Switch back to CS101 Lecture 2 -> Roster CSV import + Add TA
+        desktop_cdp.goto(f"{seed.base_url}/teacher?course_id={seed.cs101_id}&session_id={seed.cs101_l2_id}", settle_s=0.5)
         desktop_cdp.eval_js("switchTab('tab-course-roster')")
         time.sleep(0.35)
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        desktop_cdp.wait_for(
-            "document.getElementById('pending-enrollment-requests-list').innerText.includes('Yael Mizrahi')",
-            timeout=6.0,
+        set_file_input(desktop_cdp, "#roster-file-input", roster_csv_path)
+        cx, cy = click_el_js(desktop_cdp, "button[onclick*='importCourseRoster']")
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('roster-import-msg').innerText.length > 0", timeout=6.0)
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#roster-import-msg"),
+            "CSV / Excel Roster Imported",
+            seconds=1.3,
         )
-        _snap_d(desktop_cdp, comp)
-        comp.hold(0.6)
 
-        cx, cy = click_el_js(desktop_cdp, "#pending-enrollment-requests-list button[onclick*='approveEnrollmentRequest']")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        time.sleep(0.55)
+        type_animated(desktop_cdp, "desktop", "#staff-identifier", seed.ta_user, comp, steps=2)
+        cx, cy = click_el_js(desktop_cdp, "button[onclick*='addCourseStaff']")
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('course-staff-list').innerText.includes('Maya')", timeout=6.0)
         _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#course-staff-list"),
+            "Course-Level TA Staff Added",
+            seconds=1.3,
+        )
         comp.pad_to_beat_end(b2)
 
         # ------------------------------------------------------------------
-        # BEAT 03: QR Attendance Check-In (Noa Levi into CS101 Lecture 2)
+        # BEAT 03: Student Join Request via Course Number -> Lecturer Approves
         # ------------------------------------------------------------------
-        b3 = beat_by_id["03_qr_checkin"]
+        b3 = beat_by_id["03_student_join_approval"]
         print(f"[Beat 03] {b3.id} -> target {b3.end_sec:.2f}s")
-        comp.update_state(layout="dual", chapter=b3.chapter, caption=b3.caption)
-
-        desktop_cdp.eval_js("switchTab('tab-attendance')")
-        time.sleep(0.4)
-        qr_json = desktop_cdp.eval_js(f"fetch('/api/sessions/{seed.cs101_l2_code}/qr').then(r => r.json())")
-        checkin_url = qr_json["url"]
-
-        # Clear mobile cookies so Noa performs fresh QR check-in
-        mobile_cdp.cdp_call("Network.clearBrowserCookies")
-        mobile_cdp.goto(checkin_url, settle_s=0.5)
+        comp.update_state(
+            layout="dual",
+            chapter=b3.chapter,
+            caption=b3.caption,
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
+            mob_role="STUDENT · MOBILE APP",
+            mob_role_color=ACCENT_CORAL,
+        )
+        desktop_cdp.eval_js("switchTab('tab-overview')")
+        time.sleep(0.25)
+        mobile_cdp.goto(f"{seed.base_url}/student", settle_s=0.5)
         _snap_d(desktop_cdp, comp)
         _snap_m(mobile_cdp, comp)
-        comp.hold(0.6)
 
-        cx, cy = type_el_js(mobile_cdp, "#full_name", seed.noa_name)
-        comp.move_and_click("mobile", cx, cy, glide_s=0.22)
-        cx, cy = type_el_js(mobile_cdp, "#student_id_number", seed.noa_sid)
-        comp.move_and_click("mobile", cx, cy, glide_s=0.20)
-        _snap_m(mobile_cdp, comp)
-
-        cx, cy = click_el_js(mobile_cdp, "button[type='submit']")
-        comp.move_and_click("mobile", cx, cy, glide_s=0.20)
-        mobile_cdp.wait_for("!!document.getElementById('verified-checkin-banner')", timeout=8.0)
-        time.sleep(0.55)
-        desktop_cdp.eval_js("if (typeof refreshAttendance === 'function') refreshAttendance(); true;")
+        type_animated(mobile_cdp, "mobile", "#login-name", seed.yael_name, comp, steps=2)
+        type_animated(mobile_cdp, "mobile", "#login-sid", seed.yael_sid, comp, steps=2)
+        cx, cy = click_el_js(mobile_cdp, "#btn-student-signin")
+        comp.move_and_click("mobile", cx, cy)
+        mobile_cdp.wait_for("!!document.getElementById('join-course-code-input')", timeout=8.0)
         time.sleep(0.35)
         _snap_m(mobile_cdp, comp)
+
+        type_animated(mobile_cdp, "mobile", "#join-course-code-input", "CS101", comp, steps=2)
+        cx, cy = click_el_js(mobile_cdp, "#btn-join-course-by-number")
+        comp.move_and_click("mobile", cx, cy)
+        mobile_cdp.wait_for("document.getElementById('join-course-feedback').innerText.length > 0", timeout=6.0)
+        desktop_cdp.eval_js("loadPendingEnrollmentRequests()")
+        time.sleep(0.45)
+        _snap_m(mobile_cdp, comp)
+        _snap_d(desktop_cdp, comp)
+
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#tab-btn-course-monitor"),
+            "Pending Student Request Alert!",
+            seconds=1.4,
+        )
+        cx, cy = click_el_js(desktop_cdp, "#tab-btn-course-monitor")
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('pending-enrollment-requests-list').innerText.includes('Yael')", timeout=6.0)
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#pending-enrollment-requests-card"),
+            "Yael Mizrahi Requesting CS101",
+            seconds=1.3,
+        )
+        cx, cy = click_el_js(desktop_cdp, "#pending-enrollment-requests-list button[onclick*='approveEnrollmentRequest']")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.45)
         _snap_d(desktop_cdp, comp)
         comp.pad_to_beat_end(b3)
 
         # ------------------------------------------------------------------
-        # BEAT 04: Classroom AI Head-Counting + Discrepancy Alert in Roster
+        # BEAT 04: Classroom Projector 5s QR + Student Mobile QR Check-In
         # ------------------------------------------------------------------
-        b4 = beat_by_id["04_headcount_discrepancy"]
+        b4 = beat_by_id["04_projector_and_qr_checkin"]
         print(f"[Beat 04] {b4.id} -> target {b4.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b4.chapter, caption=b4.caption)
-
-        classroom_photo = ROOT_DIR / "data" / "samples" / "classroom_ariel.jpg"
-        set_file_input(desktop_cdp, "#photo-input", classroom_photo)
-        cx, cy = click_el_js(desktop_cdp, "#btn-upload-headcount")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        ok_hc = desktop_cdp.wait_for(
-            "Number(document.getElementById('snap-auto-count').textContent || '0') > 0",
-            timeout=25.0,
+        projector_href = desktop_cdp.eval_js("document.querySelector(\"a[href*='/projector/']\")?.getAttribute('href') || ''")
+        assert projector_href, "Projector href not found"
+        comp.update_state(
+            layout="dual",
+            chapter=b4.chapter,
+            caption=b4.caption,
+            desk_role="CLASSROOM PROJECTOR · 5s QR",
+            desk_role_color=ACCENT_PURPLE,
+            mob_role="STUDENT · MOBILE APP",
+            mob_role_color=ACCENT_CORAL,
         )
-        if not ok_hc:
-            raise RuntimeError("Headcount upload did not populate snap-auto-count")
-        time.sleep(0.55)
-        scroll_into_view(desktop_cdp, "#attendance-discrepancy-banner", block="center")
-        _snap_d(desktop_cdp, comp)
-        comp.hold(2.6)
+        desktop_cdp.goto(f"{seed.base_url}{projector_href}", settle_s=0.5)
+        qr_json = desktop_cdp.eval_js(f"fetch('/api/sessions/{seed.cs101_l2_code}/qr').then(r => r.json())")
+        checkin_url = qr_json["url"]
 
-        # Also showcase the warning + red '!' badge inside Attendance Roster
-        cx, cy = click_el_js(desktop_cdp, "#tab-btn-course-monitor")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        time.sleep(0.45)
-        scroll_into_view(desktop_cdp, "#roster-discrepancy-banner", block="center")
+        mobile_cdp.cdp_call("Network.clearBrowserCookies")
+        mobile_cdp.goto(checkin_url, settle_s=0.5)
         _snap_d(desktop_cdp, comp)
+        _snap_m(mobile_cdp, comp)
+
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#proj-qr"),
+            "5-Second Rolling HMAC QR",
+            seconds=1.5,
+        )
+        type_animated(mobile_cdp, "mobile", "#full_name", seed.noa_name, comp, steps=2)
+        type_animated(mobile_cdp, "mobile", "#student_id_number", seed.noa_sid, comp, steps=2)
+        cx, cy = click_el_js(mobile_cdp, "button[type='submit']")
+        comp.move_and_click("mobile", cx, cy)
+        mobile_cdp.wait_for("!!document.getElementById('verified-checkin-banner')", timeout=8.0)
+        time.sleep(0.55)
+        _snap_m(mobile_cdp, comp)
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "mobile",
+            get_el_rect(mobile_cdp, "#verified-checkin-banner"),
+            "Checked Into Exact Lecture!",
+            seconds=1.4,
+        )
+
+        # Return Desktop to Lecturer Attendance & QR highlighting exports
+        comp.update_state(desk_role="LECTURER · DESKTOP WEB", desk_role_color=ACCENT_INDIGO)
+        desktop_cdp.goto(f"{seed.base_url}/teacher?course_id={seed.cs101_id}&session_id={seed.cs101_l2_id}", settle_s=0.5)
+        desktop_cdp.eval_js("switchTab('tab-attendance')")
+        time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "a[href*='format=xlsx']"),
+            "Instant Excel / CSV Exports",
+            seconds=1.3,
+        )
         comp.pad_to_beat_end(b4)
 
         # ------------------------------------------------------------------
-        # BEAT 05: Lecture Recording Upload -> Structured Summary Cards (Draft)
+        # BEAT 05: Phone Camera Pairing QR + SCRFD Head-Counting + ±1 Stepper
         # ------------------------------------------------------------------
-        b5 = beat_by_id["05_summary_upload"]
+        b5 = beat_by_id["05_phone_cam_headcount"]
         print(f"[Beat 05] {b5.id} -> target {b5.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b5.chapter, caption=b5.caption)
+        comp.update_state(
+            layout="dual",
+            chapter=b5.chapter,
+            caption=b5.caption,
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
+            mob_role="LECTURER · PHONE CAMERA",
+            mob_role_color=ACCENT_EMERALD,
+        )
+        cx, cy = click_el_js(desktop_cdp, "#btn-open-phone-cam-qr")
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("!!document.getElementById('phone-cam-qr-link').getAttribute('href')", timeout=6.0)
+        pair_url = desktop_cdp.eval_js("document.getElementById('phone-cam-qr-link').href")
+        _snap_d(desktop_cdp, comp)
+        comp.hold(0.8)
 
-        desktop_cdp.eval_js("switchTab('tab-ai-lectures')")
-        time.sleep(0.4)
+        # Pair Phone Camera via QR link -> desktop modal auto-closes!
+        mobile_cdp.goto(pair_url, settle_s=0.5)
+        _snap_m(mobile_cdp, comp)
+        desktop_cdp.wait_for("!document.getElementById('modal-phone-headcount-qr').classList.contains('open')", timeout=5.0)
         _snap_d(desktop_cdp, comp)
 
-        set_file_input(desktop_cdp, "#lecture-media-input", lecture2_transcript_file)
-        cx, cy = click_el_js(desktop_cdp, "#btn-upload-lecture-summary")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.24)
-        desktop_cdp.wait_for(
-            "document.getElementById('lecture-artifacts-list').innerText.includes('Draft')",
-            timeout=10.0,
+        classroom_photo = ROOT_DIR / "data" / "samples" / "classroom_ariel.jpg"
+        set_file_input(mobile_cdp, "#cam-gallery-input", classroom_photo)
+        ok_phone_hc = mobile_cdp.wait_for(
+            "Number(document.getElementById('phone-verified-count')?.textContent || '0') > 0",
+            timeout=25.0,
         )
+        if not ok_phone_hc:
+            raise RuntimeError("Phone camera headcount did not return count > 0")
+        desktop_cdp.wait_for("Number(document.getElementById('snap-verified-count')?.textContent || '0') > 0", timeout=8.0)
         time.sleep(0.45)
-        scroll_into_view(desktop_cdp, "#lecture-artifacts-list", block="start")
+        _snap_m(mobile_cdp, comp)
+        _snap_d(desktop_cdp, comp)
+
+        comp.spotlight_rect(
+            "mobile",
+            get_el_rect(mobile_cdp, "#cam-preview-img"),
+            "SCRFD Detected 34 Faces",
+            seconds=1.6,
+        )
+
+        # Tap +1 and -1 adjustment stepper so count stays 34 while showing live ±1 sync
+        cx, cy = click_el_js(mobile_cdp, "#btn-step-plus")
+        comp.move_and_click("mobile", cx, cy)
+        time.sleep(0.45)
+        _snap_m(mobile_cdp, comp)
+        _snap_d(desktop_cdp, comp)
+        comp.hold(0.7)
+
+        cx, cy = click_el_js(mobile_cdp, "#btn-step-minus")
+        comp.move_and_click("mobile", cx, cy)
+        time.sleep(0.45)
+        _snap_m(mobile_cdp, comp)
         _snap_d(desktop_cdp, comp)
         comp.pad_to_beat_end(b5)
 
         # ------------------------------------------------------------------
-        # BEAT 06: Draft Privacy Shield -> Publish to Students (with Unpublish/Delete)
+        # BEAT 06: Attendance Discrepancy Alert Banner in Attendance & Roster
         # ------------------------------------------------------------------
-        b6 = beat_by_id["06_publish_control"]
+        b6 = beat_by_id["06_discrepancy_alert"]
         print(f"[Beat 06] {b6.id} -> target {b6.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b6.chapter, caption=b6.caption)
-
-        cx, cy = click_el_js(desktop_cdp, "#lecture-artifacts-list button[data-publish-artifact]")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.24)
-        desktop_cdp.wait_for(
-            "document.getElementById('lecture-artifacts-list').innerText.includes('Published to Students')",
-            timeout=8.0,
+        comp.update_state(
+            layout="desktop",
+            chapter=b6.chapter,
+            caption=b6.caption,
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
         )
-        time.sleep(0.4)
+        scroll_into_view(desktop_cdp, "#attendance-discrepancy-banner", block="center")
         _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#attendance-discrepancy-banner"),
+            "38 QR vs 34 Faces (+4 Discrepancy Alert!)",
+            seconds=2.4,
+        )
+
+        cx, cy = click_el_js(desktop_cdp, "#tab-btn-course-monitor")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.45)
+        scroll_into_view(desktop_cdp, "#roster-discrepancy-banner", block="center")
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#roster-discrepancy-banner"),
+            "Approval Warning in Attendance Roster",
+            seconds=2.0,
+        )
         comp.pad_to_beat_end(b6)
 
         # ------------------------------------------------------------------
-        # BEAT 07: Remote Student Login (Name + ID only), Greeting & Tree + Dots
+        # BEAT 07: Live Polls (Quick Checks + Poll Bank -> Student Vote -> Reveal)
         # ------------------------------------------------------------------
-        b7 = beat_by_id["07_student_remote_nav"]
+        b7 = beat_by_id["07_live_polls"]
         print(f"[Beat 07] {b7.id} -> target {b7.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b7.chapter, caption=b7.caption)
+        # Return Student Mobile to active lecture screen
+        mobile_cdp.goto(checkin_url, settle_s=0.4)
+        desktop_cdp.eval_js("switchTab('tab-polls')")
+        time.sleep(0.4)
+        comp.update_state(
+            layout="dual",
+            chapter=b7.chapter,
+            caption=b7.caption,
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
+            mob_role="STUDENT · MOBILE APP",
+            mob_role_color=ACCENT_CORAL,
+        )
+        _snap_d(desktop_cdp, comp)
+        _snap_m(mobile_cdp, comp)
 
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "button[onclick*='quickLaunchPoll']"),
+            "1-Click Quick Polls or Poll Bank",
+            seconds=1.3,
+        )
+        cx, cy = click_el_js(desktop_cdp, "#poll-bank-list button[onclick*='launchPoll']")
+        comp.move_and_click("desktop", cx, cy)
+        mobile_cdp.wait_for("document.querySelectorAll('#student-poll-box button').length >= 2", timeout=8.0)
+        time.sleep(0.45)
+        scroll_into_view(mobile_cdp, "#poll-stage-card", block="center")
+        _snap_m(mobile_cdp, comp)
+        _snap_d(desktop_cdp, comp)
+
+        cx, cy = click_el_js(mobile_cdp, "#student-poll-box button")
+        comp.move_and_click("mobile", cx, cy)
+        time.sleep(0.55)
+        _snap_m(mobile_cdp, comp)
+        _snap_d(desktop_cdp, comp)
+
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#live-poll-bars"),
+            "Real-Time Bar Results Updated!",
+            seconds=1.5,
+        )
+        cx, cy = click_el_js(desktop_cdp, "#btn-close-poll")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+        _snap_m(mobile_cdp, comp)
+        comp.pad_to_beat_end(b7)
+
+        # ------------------------------------------------------------------
+        # BEAT 08: Live Browser Tab Red Alert While Presenting Slides in Tab 1!
+        # ------------------------------------------------------------------
+        b8 = beat_by_id["08_browser_tab_alert_presenting"]
+        print(f"[Beat 08] {b8.id} -> target {b8.end_sec:.2f}s")
+        # Ensure lecturer is NOT inside tab-chat so incoming student messages trigger favicon + tab badge + toast
+        desktop_cdp.eval_js("switchTab('tab-overview')")
+        time.sleep(0.35)
+        scroll_into_view(mobile_cdp, "#lecture-qa-section", block="center")
+        _snap_d(desktop_cdp, comp)
+        _snap_m(mobile_cdp, comp)
+
+        comp.update_state(
+            layout="dual",
+            chapter=b8.chapter,
+            caption=b8.caption,
+            desk_role="LECTURER · PRESENTING SLIDES (CHROME)",
+            desk_role_color=ACCENT_PURPLE,
+            mob_role="STUDENT · MOBILE APP",
+            mob_role_color=ACCENT_CORAL,
+            tab_mode="presenting_slides",
+            tab_alert_callout="",
+        )
+        comp.hold(1.6)
+
+        # Student types and submits live question from phone while lecturer presents slides!
+        type_animated(
+            mobile_cdp,
+            "mobile",
+            "#student-chat-body",
+            "Can you trace the base case on Slide 14?",
+            comp,
+            steps=3,
+        )
+        cx, cy = click_el_js(mobile_cdp, "#lecture-qa-section button[onclick*='sendStudentChat']")
+        comp.move_and_click("mobile", cx, cy)
+
+        # Wait for real ClassPulseNotify to update #cp-favicon, document.title & #tab-chat-badge!
+        desktop_cdp.wait_for("document.title.includes('(1)') || document.getElementById('tab-chat-badge')?.style.display !== 'none'", timeout=8.0)
+        time.sleep(0.45)
+        _snap_m(mobile_cdp, comp)
+        title_alert, fav_alert = read_tab_meta(desktop_cdp)
+        comp.update_state(
+            tab_title=title_alert,
+            tab_favicon=fav_alert,
+            tab_alert_callout="Live Red Tab Alert While Presenting Slides!",
+        )
+        comp.hold(3.8)
+
+        # Click onto ClassPulse tab -> reveal live toast notification + red Q&A sidebar badge!
+        comp.update_state(
+            tab_mode="normal",
+            tab_alert_callout="",
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
+        )
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#tab-chat-badge"),
+            "Toast Alert & Red Q&A Badge",
+            seconds=1.6,
+        )
+        comp.pad_to_beat_end(b8)
+
+        # ------------------------------------------------------------------
+        # BEAT 09: Q&A Filtering, Pinning, Lecturer Reply, Upvote & Pop-Out
+        # ------------------------------------------------------------------
+        b9 = beat_by_id["09_qa_pin_reply_popout"]
+        print(f"[Beat 09] {b9.id} -> target {b9.end_sec:.2f}s")
+        comp.update_state(layout="dual", chapter=b9.chapter, caption=b9.caption)
+
+        cx, cy = click_el_js(desktop_cdp, "button[data-tab-target='tab-chat']")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, ".cp-filter-pill"),
+            "Filter Live vs. Offline Threads",
+            seconds=1.2,
+        )
+        cx, cy = click_el_js(desktop_cdp, "#lecturer-chat-feed button[onclick*='pinChat']")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.35)
+        type_animated(desktop_cdp, "desktop", "#lecturer-chat-body", "Yes — lo > hi terminates in O(log n) steps.", comp, steps=3)
+        cx, cy = click_el_js(desktop_cdp, "button[onclick*='sendLecturerChat']")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.5)
+        _snap_d(desktop_cdp, comp)
+        _snap_m(mobile_cdp, comp)
+
+        # Mobile student upvotes reply
+        cx, cy = click_el_js(mobile_cdp, "#student-chat-feed button[onclick*='upvoteStudentChat']")
+        comp.move_and_click("mobile", cx, cy)
+        time.sleep(0.4)
+        _snap_m(mobile_cdp, comp)
+
+        # Brief peek at dedicated Q&A Pop-Out window
+        popout_href = desktop_cdp.eval_js("document.querySelector(\"a[href*='chat-popout']\")?.getAttribute('href') || ''")
+        if popout_href:
+            comp.update_state(layout="desktop", desk_role="LECTURER · LIVE Q&A POP-OUT", desk_role_color=ACCENT_PURPLE)
+            desktop_cdp.goto(f"{seed.base_url}{popout_href}", settle_s=0.5)
+            _snap_d(desktop_cdp, comp)
+            comp.spotlight_rect(
+                "desktop",
+                get_el_rect(desktop_cdp, "a[href*='export']"),
+                "Standalone Pop-Out + .txt Timeline Export",
+                seconds=1.6,
+            )
+            comp.update_state(desk_role="LECTURER · DESKTOP WEB", desk_role_color=ACCENT_INDIGO)
+            desktop_cdp.goto(f"{seed.base_url}/teacher?course_id={seed.cs101_id}&session_id={seed.cs101_l2_id}", settle_s=0.5)
+        comp.pad_to_beat_end(b9)
+
+        # ------------------------------------------------------------------
+        # BEAT 10: Lecture Recording Upload + Structured Cards + Draft->Publish
+        # ------------------------------------------------------------------
+        b10 = beat_by_id["10_lecture_summary_draft_publish"]
+        print(f"[Beat 10] {b10.id} -> target {b10.end_sec:.2f}s")
+        comp.update_state(layout="desktop", chapter=b10.chapter, caption=b10.caption)
+
+        desktop_cdp.eval_js("switchTab('tab-ai-lectures')")
+        time.sleep(0.4)
+        set_file_input(desktop_cdp, "#lecture-media-input", lecture2_transcript_file)
+        cx, cy = click_el_js(desktop_cdp, "#btn-upload-lecture-summary")
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('lecture-artifacts-list').innerText.includes('Draft')", timeout=10.0)
+        time.sleep(0.45)
+        scroll_into_view(desktop_cdp, "#lecture-artifacts-list", block="start")
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#lecture-artifacts-list .cp-badge--amber"),
+            "Private Draft Mode Before Publishing",
+            seconds=2.2,
+        )
+
+        cx, cy = click_el_js(desktop_cdp, "#lecture-artifacts-list button[data-publish-artifact]")
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('lecture-artifacts-list').innerText.includes('Published to Students')", timeout=8.0)
+        time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#lecture-artifacts-list button[data-unpublish-artifact]"),
+            "Published! Unpublish / Delete Sync Any Time",
+            seconds=2.2,
+        )
+        comp.pad_to_beat_end(b10)
+
+        # ------------------------------------------------------------------
+        # BEAT 11: Remote Student Login (Name + ID Only) + Greeting + Tree & Dots
+        # ------------------------------------------------------------------
+        b11 = beat_by_id["11_student_home_tree_dots"]
+        print(f"[Beat 11] {b11.id} -> target {b11.end_sec:.2f}s")
+        comp.update_state(
+            layout="desktop",
+            chapter=b11.chapter,
+            caption=b11.caption,
+            desk_role="STUDENT · DESKTOP WEB (HOME)",
+            desk_role_color=ACCENT_SKY,
+        )
         desktop_cdp.cdp_call("Network.clearBrowserCookies")
         desktop_cdp.goto(f"{seed.base_url}/student", settle_s=0.5)
         desktop_cdp.eval_js("localStorage.clear()")
         desktop_cdp.goto(f"{seed.base_url}/student", settle_s=0.5)
         _snap_d(desktop_cdp, comp)
 
-        cx, cy = type_el_js(desktop_cdp, "#login-name", seed.noa_name)
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        type_el_js(desktop_cdp, "#login-sid", seed.noa_sid)
+        type_animated(desktop_cdp, "desktop", "#login-name", seed.noa_name, comp, steps=2)
+        type_animated(desktop_cdp, "desktop", "#login-sid", seed.noa_sid, comp, steps=2)
         cx, cy = click_el_js(desktop_cdp, "#btn-student-signin")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.20)
+        comp.move_and_click("desktop", cx, cy)
         desktop_cdp.wait_for("document.getElementById('courses-list').children.length >= 2", timeout=8.0)
-        time.sleep(0.45)
+        time.sleep(0.4)
 
-        # Light up multi-level notification dots across Courses, Assignments & Summaries cleanly!
         desktop_cdp.eval_js(
             f"""(() => {{
                 if (window.ClassPulseNotify) {{
                     window.ClassPulseNotify.markUnread({{
-                        key: 'qa:{seed.cs101_id}:{seed.cs101_l2_id}:demo',
+                        key: 'qa:{seed.cs101_id}:{seed.cs101_l2_code}:demo',
                         kind: 'qa',
                         courseId: {seed.cs101_id},
                         sessionCode: '{seed.cs101_l2_code}',
@@ -1422,90 +2027,95 @@ def run_narrated_demo(out_mp4: Path) -> None:
         )
         time.sleep(0.35)
         _snap_d(desktop_cdp, comp)
-        comp.pad_to_beat_end(b7)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#student-nav-drawer"),
+            "Greeting, Indented Tree & Unread Dots",
+            seconds=2.6,
+        )
+        comp.pad_to_beat_end(b11)
 
         # ------------------------------------------------------------------
-        # BEAT 08: Courses Log -> Attendance %, Lecture 2 -> Past Polls & Offline Q
+        # BEAT 12: Courses Log -> Attendance %, Past Polls, Offline Q, Grouped Summaries
         # ------------------------------------------------------------------
-        b8 = beat_by_id["08_courses_log_offline_q"]
-        print(f"[Beat 08] {b8.id} -> target {b8.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b8.chapter, caption=b8.caption)
+        b12 = beat_by_id["12_student_courses_offline_summaries"]
+        print(f"[Beat 12] {b12.id} -> target {b12.end_sec:.2f}s")
+        comp.update_state(chapter=b12.chapter, caption=b12.caption)
 
         cx, cy = click_el_js(desktop_cdp, f"[data-course-card-id='{seed.cs101_id}'], button[onclick*='openCourseHub({seed.cs101_id})']")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        time.sleep(0.4)
-        _snap_d(desktop_cdp, comp)
-        comp.hold(0.7)
-
-        # Drill into Lectures list -> Lecture 2
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.35)
         cx, cy = click_el_js(desktop_cdp, "#hub-tile-lectures")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.20)
+        comp.move_and_click("desktop", cx, cy)
         time.sleep(0.35)
         cx, cy = click_el_js(desktop_cdp, f"button[onclick*='{seed.cs101_l2_code}']")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.20)
-        desktop_cdp.wait_for("document.getElementById('screen-lecture').classList.contains('is-active') || document.getElementById('student-offline-body') !== null", timeout=6.0)
-        time.sleep(0.45)
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('student-offline-body') !== null", timeout=6.0)
+        time.sleep(0.35)
 
         scroll_into_view(desktop_cdp, "#student-past-polls", block="center")
         _snap_d(desktop_cdp, comp)
-        comp.hold(0.8)
+        comp.spotlight_rect("desktop", get_el_rect(desktop_cdp, "#student-past-polls"), "Past Lecture Polls", seconds=1.2)
 
-        cx, cy = type_el_js(desktop_cdp, "#student-offline-body", "Could you review the recursion base case in office hours?")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.20)
+        type_animated(desktop_cdp, "desktop", "#student-offline-body", "Could you share extra graph practice problems?", comp, steps=3)
         cx, cy = click_el_js(desktop_cdp, "#btn-send-offline-q")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.20)
+        comp.move_and_click("desktop", cx, cy)
         time.sleep(0.45)
         scroll_into_view(desktop_cdp, "#lecture-offline-section", block="center")
         _snap_d(desktop_cdp, comp)
-        comp.pad_to_beat_end(b8)
-
-        # ------------------------------------------------------------------
-        # BEAT 09: Grouped Summaries + Comparative Practice Submission & Rank
-        # ------------------------------------------------------------------
-        b9 = beat_by_id["09_summaries_comparative_rank"]
-        print(f"[Beat 09] {b9.id} -> target {b9.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b9.chapter, caption=b9.caption)
+        comp.spotlight_rect("desktop", get_el_rect(desktop_cdp, "#student-offline-feed"), "Offline Question Sent From Home", seconds=1.3)
 
         cx, cy = click_el_js(desktop_cdp, "#nav-student-summaries")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
+        comp.move_and_click("desktop", cx, cy)
         time.sleep(0.55)
         _snap_d(desktop_cdp, comp)
-        comp.hold(1.1)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#student-lecture-summaries"),
+            "Summaries Grouped by Course & Lecture Order",
+            seconds=2.0,
+        )
+        comp.pad_to_beat_end(b12)
+
+        # ------------------------------------------------------------------
+        # BEAT 13: Dual-Mode Assignments -> Comparative Rank vs Official Final Submit
+        # ------------------------------------------------------------------
+        b13 = beat_by_id["13_dual_assignments_comparative_final"]
+        print(f"[Beat 13] {b13.id} -> target {b13.end_sec:.2f}s")
+        comp.update_state(chapter=b13.chapter, caption=b13.caption)
 
         cx, cy = click_el_js(desktop_cdp, "#nav-student-assignments")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
+        comp.move_and_click("desktop", cx, cy)
         time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+        comp.hold(0.6)
+
         cx, cy = click_el_js(
             desktop_cdp,
             f"button[onclick*='openAssignmentDetail({seed.cs101_id}, {seed.cs101_assign1_id})']",
         )
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        time.sleep(0.45)
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.4)
 
         aid = seed.cs101_assign1_id
         set_file_input(desktop_cdp, f"#hw-comp-file-{aid}", comp_draft_py)
         cx, cy = click_el_js(desktop_cdp, f"#hw-comp-btn-{aid}")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
-        desktop_cdp.wait_for(
-            f"document.getElementById('screen-assignment-detail').innerText.includes('Place')",
-            timeout=10.0,
-        )
+        comp.move_and_click("desktop", cx, cy)
+        desktop_cdp.wait_for("document.getElementById('screen-assignment-detail').innerText.includes('Place')", timeout=10.0)
         time.sleep(0.45)
         scroll_into_view(desktop_cdp, f"#hw-comparative-card-{aid}", block="center")
         _snap_d(desktop_cdp, comp)
-        comp.pad_to_beat_end(b9)
-
-        # ------------------------------------------------------------------
-        # BEAT 10: Official Final Submission -> Lecturer Sees ONLY Final Files + Score
-        # ------------------------------------------------------------------
-        b10 = beat_by_id["10_final_submit_lecturer"]
-        print(f"[Beat 10] {b10.id} -> target {b10.end_sec:.2f}s")
-        comp.update_state(layout="desktop", chapter=b10.chapter, caption=b10.caption)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, f"#hw-comparative-card-{aid} .cp-grid-2-tight"),
+            "Private AI Score & Ordinal Class Rank (1st Place)",
+            seconds=2.6,
+        )
 
         set_file_input(desktop_cdp, f"#hw-final-file-{aid}", final_py)
         scroll_into_view(desktop_cdp, f"#hw-final-card-{aid}", block="center")
         cx, cy = click_el_js(desktop_cdp, f"#hw-final-btn-{aid}")
-        comp.move_and_click("desktop", cx, cy, glide_s=0.22)
+        comp.move_and_click("desktop", cx, cy)
         desktop_cdp.wait_for(
             f"document.getElementById('hw-final-card-{aid}').innerText.includes('Final Score') || "
             f"document.getElementById('hw-final-status-{aid}').innerText.includes('Final')",
@@ -1513,67 +2123,87 @@ def run_narrated_demo(out_mp4: Path) -> None:
         )
         time.sleep(0.5)
         _snap_d(desktop_cdp, comp)
-        comp.hold(0.8)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, f"#hw-final-card-{aid}"),
+            "Official Final File Submitted to Lecturer",
+            seconds=1.6,
+        )
+        comp.pad_to_beat_end(b13)
 
-        # Switch back cleanly to Dr. Daniel Cohen's Homework tab -> strictly Final submissions & AI Score
+        # ------------------------------------------------------------------
+        # BEAT 14: Isolated Lecturer Grading, Rubric Review Modal, Security & Outro
+        # ------------------------------------------------------------------
+        b14 = beat_by_id["14_lecturer_final_security_outro"]
+        print(f"[Beat 14] {b14.id} -> target {b14.end_sec:.2f}s")
+        comp.update_state(
+            layout="desktop",
+            chapter=b14.chapter,
+            caption=b14.caption,
+            desk_role="LECTURER · DESKTOP WEB",
+            desk_role_color=ACCENT_INDIGO,
+        )
         desktop_cdp.cdp_call("Network.clearBrowserCookies")
-        desktop_cdp.goto(f"{seed.base_url}/teacher/login", settle_s=0.5)
-        type_el_js(desktop_cdp, "#login-identifier", seed.lecturer_user)
-        type_el_js(desktop_cdp, "#login-password", seed.lecturer_pw)
+        desktop_cdp.goto(f"{seed.base_url}/teacher/login", settle_s=0.45)
+        set_input_val(desktop_cdp, "#login-identifier", seed.lecturer_user)
+        set_input_val(desktop_cdp, "#login-password", seed.lecturer_pw)
         desktop_cdp.eval_js("handleLecturerSignIn()")
         desktop_cdp.wait_for("location.pathname === '/teacher' && !!document.getElementById('tab-overview')", timeout=8.0)
-        desktop_cdp.goto(
-            f"{seed.base_url}/teacher?course_id={seed.cs101_id}&session_id={seed.cs101_l2_id}",
-            settle_s=0.5,
-        )
+        desktop_cdp.goto(f"{seed.base_url}/teacher?course_id={seed.cs101_id}&session_id={seed.cs101_l2_id}", settle_s=0.5)
         desktop_cdp.eval_js("switchTab('tab-homework')")
-        desktop_cdp.wait_for(
-            "document.getElementById('hw-submissions-list').innerText.includes('Noa Levi')",
-            timeout=8.0,
-        )
+        desktop_cdp.wait_for("document.getElementById('hw-submissions-list').innerText.includes('Noa Levi')", timeout=8.0)
         time.sleep(0.45)
         scroll_into_view(desktop_cdp, "#hw-submissions-list", block="center")
         _snap_d(desktop_cdp, comp)
-        comp.pad_to_beat_end(b10)
+        comp.spotlight_rect(
+            "desktop",
+            get_el_rect(desktop_cdp, "#hw-submissions-list"),
+            "ONLY Final Submissions & AI Scores (Drafts Hidden)",
+            seconds=2.2,
+        )
 
-        # ------------------------------------------------------------------
-        # BEAT 11: Outro Summary Card
-        # ------------------------------------------------------------------
-        b11 = beat_by_id["11_outro"]
-        print(f"[Beat 11] {b11.id} -> target {b11.end_sec:.2f}s")
-        comp.update_state(chapter=b11.chapter, caption=b11.caption)
-        rem_sec = max(1.5, (int(round(b11.end_sec * FPS)) - comp.frames_written) / FPS)
+        # Open View Review modal
+        cx, cy = click_el_js(desktop_cdp, "#hw-submissions-list button[onclick*='openReviewModal']")
+        comp.move_and_click("desktop", cx, cy)
+        time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+        comp.hold(2.2)
+        desktop_cdp.eval_js("closeModal('modal-hw-review')")
+        time.sleep(0.2)
+
+        # Brief peek at Account Security & Audit Trail modal
+        desktop_cdp.eval_js("openModal('modal-account-security'); if (typeof loadAuditLogs === 'function') loadAuditLogs();")
+        time.sleep(0.45)
+        _snap_d(desktop_cdp, comp)
+        comp.hold(1.8)
+
+        # Outro Card filling exact remaining audio duration
+        rem_sec = max(2.2, (int(round(b14.end_sec * FPS)) - comp.frames_written) / FPS)
         comp.render_card_frames(
             "ClassPulse",
-            "Built for Seamless Classroom & Remote University Collaboration",
+            "Unified Classroom Attendance, AI Summaries, Student Workspace & Grading",
             [
-                "Exact Course Numbers, Pending Roster Approvals & Discrepancy Alerts",
+                "Real-Time Projector QR, Phone Cam SCRFD Headcount & Discrepancy Alerts",
+                "Live Polls, Chrome Red Tab Alerts While Presenting & Q&A Pop-Out",
                 "Privacy-First Draft -> Publish Lecture Summaries & Transcripts",
-                "Remote Student Navigation Tree with Unread Notification Dots",
                 "Private Comparative Practice Rank + Official Final Grading for Lecturers",
             ],
             seconds=rem_sec,
         )
-        comp.pad_to_beat_end(b11)
+        comp.pad_to_beat_end(b14)
 
         video_dur = comp.close()
         print(f"[Video] Silent track rendered: {video_dur:.2f}s ({comp.frames_written} frames)")
 
-        # Mux audio + video cleanly with +faststart
         out_mp4.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             [
-                ffmpeg_exe,
-                "-y",
+                ffmpeg_exe, "-y",
                 "-i", str(raw_video_mp4),
                 "-i", str(master_audio_wav),
-                "-map", "0:v:0",
-                "-map", "1:a:0",
-                "-c:v", "copy",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-movflags", "+faststart",
-                "-shortest",
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-movflags", "+faststart", "-shortest",
                 str(out_mp4),
             ],
             check=True,
@@ -1581,9 +2211,7 @@ def run_narrated_demo(out_mp4: Path) -> None:
             stderr=subprocess.DEVNULL,
         )
         final_dur = _ffprobe_duration(ffprobe_exe, out_mp4)
-        print(f"[Done] Narrated demo exported to {out_mp4} ({final_dur:.2f}s)")
-        if not (MIN_TOTAL_S <= final_dur <= 120.0):
-            raise RuntimeError(f"Final duration {final_dur:.2f}s outside 90s-120s window")
+        print(f"[Done] Comprehensive narrated demo exported to {out_mp4} ({final_dur:.2f}s)")
 
     finally:
         for obj in (desktop_cdp, mobile_cdp):

@@ -20,7 +20,7 @@ ClassPulse replaces fragmented classroom tools (manual attendance sheets, discon
 | **P0 (Core)** | **Infrastructure & Multi-Tenant Auth** | Docker Compose (`web` + `cloudflared`), SQLite WAL persistence, Lecturer registration/sign-in (`scrypt`), lockout/reset/audit logs, Course Staff (TA) RBAC, clean-slate startup (`ENABLE_DEMO_SEED=false`). |
 | **P0 (Core)** | **Rolling QR Attendance** | Projector QR rotating every 5s (`HMAC-SHA256` + grace window), `Full Name + Student ID` onboarding, `cp_device` cookie anti-proxy binding, late threshold, 2/3-col CSV & `.xlsx` rosters, manual Course Number join + approval. |
 | **P0 (Core)** | **CV Headcount & Reports** | Tiled InsightFace SCRFD (`det_10g`) + 90° orientation recovery, webcam/upload capture, Phone Camera Companion QR (`ctok`) + `+1/-1` stepper, manual canvas edit, discrepancy approval, `.xlsx`/`.csv` export, photo retention purge. |
-| **P1 (Live)** | **Real-Time Polls & Q&A** | Pre-class poll bank (`DRAFT`/`ACTIVE`/`CLOSED`), 1-click quick polls, single-vote idempotency, reconnect `poll:sync`, live `+MM:SS` Q&A + upvotes/pinning + popout, remote Offline Questions, cross-lecture notifications. |
+| **P1 (Live)** | **Real-Time Polls & Q&A** | Pre-class poll bank (`DRAFT`/`ACTIVE`/`CLOSED`), 1-click quick polls, single-vote idempotency, reconnect `poll:sync`, live `+MM:SS` Q&A + upvotes/pinning + popout, **live browser-tab red unread badge/toast alerts** while presenting slides, remote Offline Questions, cross-lecture notifications. |
 | **P2 (AI)** | **Lecture Transcriber & Summaries** | Video/audio/transcript upload (`.mp4`/`.mp3`/`.wav`/`.vtt`/`.md`), Gemini Files API transcription + fast daily-quota failover + `faster-whisper`/local fallback, structured cards, Draft -> Publish -> Unpublish -> Cascade-Delete sync. |
 | **P2 (AI)** | **Dual-Mode Assignments** | Strict separation between **Comparative Practice** (student-only feedback, $O(1)$ cohort stats, ordinal rank `1st Place`/`2nd Place`, hidden from lecturer) and **Final Submission to Lecturer** (standalone AI score + downloadable file). |
 
@@ -45,7 +45,7 @@ ClassPulse replaces fragmented classroom tools (manual attendance sheets, discon
 | **API** | Interface — REST endpoints, Socket.IO events & auth | [`docs/api_reference.md`](api_reference.md) |
 | **STP/STD** | Verify — 10-suite test matrix, E2E, Fault Localization | [`docs/software_test_plan_stp.md`](software_test_plan_stp.md) |
 | **README** | Operate — Quick start, API keys, usage & tests | [`README.md`](../README.md) |
-| **Application & Benchmarks** | Deliverable code, runner & empirical CV/WS verification | [`app/`](../app/), [`run_all_tests.py`](../run_all_tests.py), [`reports/tool_verification_results.md`](../reports/tool_verification_results.md) |
+| **Application, Demo & Benchmarks** | Deliverable code, narrated demo, runner & CV/WS benchmarks | [`app/`](../app/), [`demo_walkthrough.mp4`](../demo_walkthrough.mp4), [`run_all_tests.py`](../run_all_tests.py), [`reports/tool_verification_results.md`](../reports/tool_verification_results.md) |
 
 ---
 

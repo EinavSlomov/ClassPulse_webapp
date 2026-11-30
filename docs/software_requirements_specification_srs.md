@@ -38,7 +38,7 @@
 
 ### Features 2 & 3 — Live Polls, Q&A Chat & Notifications (`P1`)
 - **REQ-11 (Poll Bank & Live Voting):** Lecturers prepare `DRAFT` polls or 1-click quick polls, launch/close via REST + Socket.IO, enforce 1 vote per `(poll_id, student_id)`, and hydrate reconnecting clients via `poll:sync`.
-- **REQ-12 (Live Q&A, Offline Questions & Notifications):** Messages record `+MM:SS` lecture offsets (`Question`, `Comment`, `Suggestion`, `Offline Question`), support upvotes, lecturer pinning (`chat:updated`), `.txt` timeline export, live popout window, and cross-lecture `chat:notify` badges.
+- **REQ-12 (Live Q&A, Offline Questions & Browser-Tab Alerts):** Messages record `+MM:SS` lecture offsets (`Question`, `Comment`, `Suggestion`, `Offline Question`), support upvotes, lecturer pinning (`chat:updated`), `.txt` timeline export, live popout window, cross-lecture `chat:notify` badges, and dynamic browser-tab red favicon badges / `(N)` title alerts + clickable toasts while presenting slides in another tab.
 
 ### Features 4 & 5 — AI Lecture Summaries & Homework Separation (`P2`)
 - **REQ-13 (Recording Pipeline):** Uploading `.mp4`/`.m4a`/`.mp3`/`.wav`/`.vtt`/`.md` extracts audio via `ffmpeg`, transcribes via Gemini Files API (with `faster-whisper`/local fallback), parses **Executive Summary**, **Key Topics**, **Action Items**, and collapsible **Full Transcript**, and supports sync `201` or async `202` jobs.

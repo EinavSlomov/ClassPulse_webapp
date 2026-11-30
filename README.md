@@ -1,7 +1,7 @@
 # ClassPulse
 
 Dockerized smart-classroom platform for **5s anti-proxy QR attendance**, **computer-vision headcounting**, **live polls & Q&A**, **AI lecture summaries**, and **comparative vs. final homework grading**.  
-See the [Product Demo Video](demo_walkthrough.mp4) and [Live API Reference](docs/api_reference.md).
+See the [Narrated Product Walkthrough Video](demo_walkthrough.mp4) (`1080p`, Lecturer Desktop/Projector/Phone Cam & Student Mobile/Web) and [Live API Reference](docs/api_reference.md).
 
 ---
 
@@ -10,7 +10,7 @@ See the [Product Demo Video](demo_walkthrough.mp4) and [Live API Reference](docs
 ### Option A — Docker Compose *(Recommended)*
 ```bash
 cp .env.example .env        # Configure SECRET_KEY & optional GEMINI_API_KEY
-docker compose up --build   # Starts web (:5000) + Cloudflare public HTTPS tunnel
+docker compose up --build   # Or double-click start.bat on Windows
 ```
 - **Lecturer Portal:** `http://localhost:5000` (or the `https://*.trycloudflare.com` URL printed by `classpulse_tunnel`).
 
@@ -42,7 +42,7 @@ Edit `.env` (copied from [`.env.example`](.env.example)):
 | :--- | :--- | :--- |
 | **Courses & Rosters** | Create course + lectures, import `.csv`/`.xlsx` rosters, approve pending students, assign TAs. | Sign in with **Full Name + ID Number**; join via **Course Number** or QR scan. |
 | **QR Attendance & CV Headcount** | Open **Projector QR**; snap photo via **Upload / Webcam / Phone Cam QR** (`+1/-1` stepper); export `.xlsx`/`.csv`. | Scan 5s projector QR (`cp_device` cookie auto-checks in on future lectures). |
-| **Polls & Classroom Q&A** | Launch Poll Bank or 1-click Quick Polls; answer/pin Q&A & Offline Questions; popout Q&A view. | Vote live on phone (`poll:sync` survives sleep); post live or **Offline Questions**. |
+| **Polls & Classroom Q&A** | Launch Poll Bank or 1-click Quick Polls; get **live Chrome red tab & toast alerts** while presenting slides; answer/pin Q&A & Offline Questions; popout Q&A view. | Vote live on phone (`poll:sync` survives sleep); post live or **Offline Questions**. |
 | **AI Lecture Summaries** | Upload `.mp4`/`.mp3`/`.vtt`/`.md` -> review structured **Draft** -> click **Publish** (or **Unpublish** / **Delete**). | View published **Executive Summary / Topics / Actions / Transcript** in sidebar. |
 | **Assignments** | Create assignment + rubric; grade **Final Submissions** (standalone AI score + file download). | Test drafts in **Comparative Practice** (private rank `1st Place`) before **Final Submit**. |
 

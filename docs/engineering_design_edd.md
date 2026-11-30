@@ -37,6 +37,7 @@
 - **Room Topology:**
   - `session_<code>`: receives `qr:rotate`, `attendance:count_update`, `headcount:updated`, `poll:*`, `chat:new`, `chat:updated`, `lecture:status`, `lecture:summary_ready`, `lecture:unpublished`, `lecture:deleted`.
   - `course_notify_<course_id>` & `lecturer_notify_<lecturer_id>`: deliver cross-lecture badges/toasts and live `lecture:unpublished` / `lecture:deleted` eviction even when viewing another lecture or course home.
+- **Browser-Tab Alert Engine (`notifications.js`):** Renders a dynamic 32x32 canvas `#cp-favicon` with a high-contrast red unread counter dot, updates `document.title` with `(N)` when away from Q&A or presenting slides in another Chrome tab, and pushes clickable jump-to-message toasts to `#cp-toast-stack`.
 - **Client Cache Epoch (`notifications.js`):** On page boot, compares `localStorage.cp_storage_epoch` against `CP_STORAGE_EPOCH`; mismatched values clear stale `cp_*` keys and `sessionStorage` cleanly once without affecting unrelated keys.
 
 ---

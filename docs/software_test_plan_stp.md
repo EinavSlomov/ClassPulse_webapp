@@ -33,7 +33,7 @@
 
 ## 3. Isolation & Fault Localization Guarantees
 
-- **Zero Workspace Leaks:** Every fixture in `tests/conftest.py` and existing test modules isolates `DATABASE_URL`, `UPLOAD_DIR`, and `REPORT_DIR` inside pytest's `tmp_path`, shutting down `task_manager` and disposing SQLAlchemy engines on teardown (`0` files written to workspace `data/`).
+- **Zero Workspace Leaks:** Every fixture in `tests/conftest.py`, existing test modules, and [`scripts/record_narrated_demo.py`](../scripts/record_narrated_demo.py) isolates `DATABASE_URL`, `UPLOAD_DIR`, and `REPORT_DIR` inside temporary directories, shutting down `task_manager` and disposing SQLAlchemy engines on teardown (`0` files written to workspace `data/`).
 - **Automated Fault Localization ([`tests/diagnostics.py`](../tests/diagnostics.py)):** Captures recent `FlaskClient` HTTP calls, filters framework trace frames to pinpoint exact `app/` or `tests/` lines, prints compact failure cards (`Where`, `Why`, `Diff`, `HTTP`, `Code`, `Hint`), and writes refreshed JSON/text reports into gitignored `tests/logs/`.
 - **Non-Destructive Self-Test:** `python run_all_tests.py --self-test` injects 3 controlled in-memory bugs (`.zip` crash, `200 != 500` HTTP mismatch, `KeyError`) to prove detectors work cleanly without altering repo files.
 
