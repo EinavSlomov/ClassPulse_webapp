@@ -1,7 +1,7 @@
 # ClassPulse
 
 Dockerized smart-classroom platform for **5s anti-proxy QR attendance**, **computer-vision headcounting**, **live polls & Q&A**, **AI lecture summaries**, and **comparative vs. final homework grading**.  
-See the [Product Demo Video](docs/demo/ClassPulse_Product_Demo.mp4) and [Live API Reference](docs/api_reference.md).
+See the [Product Demo Video](demo_walkthrough.mp4) and [Live API Reference](docs/api_reference.md).
 
 ---
 
@@ -31,7 +31,7 @@ Edit `.env` (copied from [`.env.example`](.env.example)):
 | :--- | :---: | :--- | :--- |
 | `SECRET_KEY` | **Yes** | Signs QR tokens & session cookies (`>=32` chars in prod) | Run: `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `GEMINI_API_KEY` | Optional | AI lecture audio/video summaries & deep homework review | Free key at [Google AI Studio](https://aistudio.google.com/apikey) *(falls back locally if empty)* |
-| `TUNNEL_TOKEN` | Optional | Fixed custom domain for Cloudflare Tunnel | [Cloudflare Zero Trust](https://one.dash.cloudflare.com/) -> *Networks -> Tunnels* *(empty = free Quick Tunnel)* |
+| `PUBLIC_BASE_URL` | Optional | Override public HTTPS base URL embedded in QR codes | Auto-detected from request / Cloudflare Quick Tunnel if empty |
 | `ENABLE_DEMO_SEED` | Optional | Set `true` only if you want sample demo courses on empty DB | Local flag (default `false` for clean slate) |
 
 ---

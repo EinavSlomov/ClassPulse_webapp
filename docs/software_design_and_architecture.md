@@ -93,7 +93,7 @@ erDiagram
 | :--- | :--- | :--- |
 | **Web + WS Server** | Flask 3 + Flask-SocketIO (`simple-websocket` + Gunicorn `gthread`) | Avoids `eventlet`/`gevent` monkey-patching conflicts with C-extension AI libraries (`onnxruntime`, `faster-whisper`) on Python 3.12. |
 | **Database** | SQLite 3 (WAL mode) + SQLAlchemy 2.0 | Zero-config single-file volume; verified concurrent 50-thread burst writes (`busy_timeout`). |
-| **Tunnel** | `cloudflare/cloudflared` | Free HTTPS/WSS (`*.trycloudflare.com` quick tunnel or named `TUNNEL_TOKEN`) with zero browser interstitial breaking phone QR scans. |
+| **Tunnel** | `cloudflare/cloudflared` | Free HTTPS/WSS (`*.trycloudflare.com` quick tunnel) with zero browser interstitial breaking phone QR scans. |
 | **CV Headcount** | InsightFace SCRFD (`det_10g` ONNX) + CPU `onnxruntime` | Small/distant lecture-hall face recall on CPU; empirical benchmark on Ariel hall photo recorded in [`reports/tool_verification_results.md`](../reports/tool_verification_results.md). |
 | **Audio / LLM** | `ffmpeg` + Google Gemini (`google-genai`) + `faster-whisper` fallback | Native multimodal audio transcription + structured Pydantic JSON outputs with automatic offline fallback. |
 | **Frontend** | Vanilla HTML/CSS/JS | Zero build pipeline, zero `node_modules` bloat, fast container builds. |

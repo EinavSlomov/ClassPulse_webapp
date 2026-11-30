@@ -2571,7 +2571,7 @@ def run_tier3(
         # Verify Assignment Detail renders separated Comparative Self-Check (ordinal rank, zero X/10) + Final Submit to Lecturer
         if cdp.wait_for("Boolean(document.querySelector('#student-assignments-list [data-assignment-id]'))", 5.0):
             dual_ui = cdp.eval_js(
-                """(() => {
+                r"""(() => {
                     document.querySelector('#student-assignments-list [data-assignment-id]').click();
                     const detailTxt = document.getElementById("screen-assignment-detail")?.innerText || "";
                     const hasComp = Boolean(document.querySelector('[id^="hw-comp-btn-"]'));
